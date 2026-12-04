@@ -4,12 +4,12 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 3000",
-    "build": "npm --prefix ../../packages/core run build && next build",
+    "build": "npx tsc -p ../../packages/core/tsconfig.json && next build",
     "start": "next start -p 3000",
     "lint": "eslint"
   },
   "dependencies": {
-    "@meridian/core": "1.0.0",
+    "@meridian/core": "file:../../packages/core",
     "lucide-react": "^0.475.0",
     "next": "16.5.0",
     "react": "19.3.1",
