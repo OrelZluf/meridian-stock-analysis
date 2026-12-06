@@ -78,6 +78,13 @@ test.describe('Meridian Stock Analysis Platform — Live Data, ENG/HEB & Mobile 
     await bbBtn.click();
     await expect(bbBtn).toHaveClass(/selected/);
 
+    // Verify '?' info button on Mean Target Spread card opens explanatory popover
+    await page.click('#info-mean-target-spread');
+    await expect(page.locator('#popover-mean-target-spread')).toBeVisible();
+    await expect(page.locator('#popover-mean-target-spread')).toContainText('dollar gap per share');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#popover-mean-target-spread')).toBeHidden();
+
     expect(consoleErrors).toEqual([]);
     expect(failedRequests).toEqual([]);
   });

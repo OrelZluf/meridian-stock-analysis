@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { AnalystConsensus, SpreadMetrics } from '@meridian/core';
 import { useLanguage } from './LanguageProvider';
 import { translateRating, translateRevisionDir } from '@/lib/i18n';
@@ -18,8 +18,32 @@ interface SpreadGaugeProps {
   spread: SpreadMetrics;
 }
 
+type TipKey = 'mean' | 'high' | 'low' | 'median';
+
 export function SpreadGauge({ symbol, consensus, spread }: SpreadGaugeProps) {
   const { locale, t } = useLanguage();
+  const [openTip, setOpenTip] = useState<TipKey | null>(null);
+  const kpiStripRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onOutsideClick = (e: MouseEvent) => {
+      if (
+        kpiStripRef.current &&
+        !kpiStripRef.current.contains(e.target as Node)
+      ) {
+        setOpenTip(null);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenTip(null);
+    };
+    document.addEventListener('mousedown', onOutsideClick);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onOutsideClick);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, []);
 
   const rangeSpan = Math.max(1, consensus.targetHigh - consensus.targetLow);
   const meanPosPct = Math.max(
@@ -40,6 +64,46 @@ export function SpreadGauge({ symbol, consensus, spread }: SpreadGaugeProps) {
   const totalRatings = Math.max(1, consensus.analystCount);
   const { strongBuy, buy, hold, underperform, sell } = consensus.distribution;
 
+  const renderInfoButton = (
+    key: TipKey,
+    buttonId: string,
+    popoverId: string,
+    title: string,
+    body: string,
+    alignEnd = false
+  ) => {
+    const isOpen = openTip === key;
+    return (
+      <span className="kpi-tip-wrap">
+        <button
+          type="button"
+          id={buttonId}
+          className={`kpi-tip-btn ${isOpen ? 'active' : ''}`}
+          aria-label={`${title} — info`}
+          aria-expanded={isOpen}
+          aria-controls={popoverId}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpenTip((prev) => (prev === key ? null : key));
+          }}
+        >
+          ?
+        </button>
+        {isOpen && (
+          <div
+            id={popoverId}
+            role="tooltip"
+            className={`kpi-popover ${alignEnd ? 'align-end' : ''}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="kpi-popover-title">{title}</div>
+            <div className="kpi-popover-body">{body}</div>
+          </div>
+        )}
+      </span>
+    );
+  };
+
   return (
     <section className="spread-grid" aria-label={t('spreadDashboardTitle')}>
       {/* Dynamic Spread Gauge & Target Spread KPIs */}
@@ -55,9 +119,18 @@ export function SpreadGauge({ symbol, consensus, spread }: SpreadGaugeProps) {
         </div>
 
         <div className="panel-body">
-          <div className="spread-kpi-strip">
+          <div className="spread-kpi-strip" ref={kpiStripRef}>
             <div className="spread-kpi-box">
-              <div className="kpi-label">{t('meanTargetSpread')}</div>
+              <div className="kpi-label-row">
+                <span className="kpi-label">{t('meanTargetSpread')}</span>
+                {renderInfoButton(
+                  'mean',
+                  'info-mean-target-spread',
+                  'popover-mean-target-spread',
+                  t('meanTargetSpread'),
+                  t('tipMeanSpread')
+                )}
+              </div>
               <div className={`kpi-value mono ${zoneMeta.text}`} id="kpi-mean-spread">
                 {formatSignedPct(spread.meanSpreadPct, 2)}
               </div>
@@ -68,7 +141,16 @@ export function SpreadGauge({ symbol, consensus, spread }: SpreadGaugeProps) {
             </div>
 
             <div className="spread-kpi-box">
-              <div className="kpi-label">{t('highTargetHeadroom')}</div>
+              <div className="kpi-label-row">
+                <span className="kpi-label">{t('highTargetHeadroom')}</span>
+                {renderInfoButton(
+                  'high',
+                  'info-high-target',
+                  'popover-high-target',
+                  t('highTargetHeadroom'),
+                  t('tipHighHeadroom')
+                )}
+              </div>
               <div
                 className={`kpi-value mono ${
                   spread.highSpreadPct >= 0 ? 'text-up' : 'text-down'
@@ -82,7 +164,16 @@ export function SpreadGauge({ symbol, consensus, spread }: SpreadGaugeProps) {
             </div>
 
             <div className="spread-kpi-box">
-              <div className="kpi-label">{t('lowTargetFloor')}</div>
+              <div className="kpi-label-row">
+                <span className="kpi-label">{t('lowTargetFloor')}</span>
+                {renderInfoButton(
+                  'low',
+                  'info-low-target',
+                  'popover-low-target',
+                  t('lowTargetFloor'),
+                  t('tipLowFloor')
+                )}
+              </div>
               <div
                 className={`kpi-value mono ${
                   spread.lowSpreadPct >= 0 ? 'text-up' : 'text-down'
@@ -96,7 +187,17 @@ export function SpreadGauge({ symbol, consensus, spread }: SpreadGaugeProps) {
             </div>
 
             <div className="spread-kpi-box">
-              <div className="kpi-label">{t('medianDispersion')}</div>
+              <div className="kpi-label-row">
+                <span className="kpi-label">{t('medianDispersion')}</span>
+                {renderInfoButton(
+                  'median',
+                  'info-median-dispersion',
+                  'popover-median-dispersion',
+                  t('medianDispersion'),
+                  t('tipMedianDispersion'),
+                  true
+                )}
+              </div>
               <div className="kpi-value mono">{formatPrice(consensus.targetMedian)}</div>
               <div className="kpi-sub mono">σ = ±${consensus.targetStdDev.toFixed(1)}</div>
             </div>

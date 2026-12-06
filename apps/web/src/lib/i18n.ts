@@ -79,9 +79,17 @@ export const DICTIONARY = {
     zoneOvervalued: 'TRADING ABOVE TARGET',
     zoneFair: 'NEAR FAIR VALUE',
     meanTargetSpread: 'Mean Target Spread',
+    tipMeanSpread:
+      'Compares the live share price to the Wall Street average (mean) target. Top value (%) is the implied percentage move; bottom value ($) is the exact dollar gap per share.',
     highTargetHeadroom: 'High Target Headroom',
+    tipHighHeadroom:
+      'Implied upside or downside from the current price to the highest analyst price target on Wall Street.',
     lowTargetFloor: 'Low Target Floor',
+    tipLowFloor:
+      'Distance from the current price to the lowest analyst price target (bear-case consensus floor).',
     medianDispersion: 'Median / Dispersion',
+    tipMedianDispersion:
+      'Middle (median) Wall Street target price and standard deviation (σ), showing how widely analysts disagree.',
     toWord: 'to',
     streetHigh: 'Street High',
     streetLow: 'Street Low',
@@ -343,9 +351,17 @@ export const DICTIONARY = {
     zoneOvervalued: 'נסחר מעל היעד',
     zoneFair: 'קרוב לשווי הוגן',
     meanTargetSpread: 'פער למחיר יעד ממוצע',
+    tipMeanSpread:
+      'משווה את מחיר המניה הנוכחי למחיר היעד הממוצע של אנליסטים בוול סטריט. הערך העליון (%) הוא השינוי המשתמע באחוזים, והערך התחתון ($) הוא הפער המדויק בדולרים למניה.',
     highTargetHeadroom: 'פוטנציאל ליעד עליון',
+    tipHighHeadroom:
+      'העלייה או הירידה המשתמעת מהמחיר הנוכחי ועד למחיר היעד הגבוה ביותר בוול סטריט.',
     lowTargetFloor: 'רצפת יעד תחתון',
+    tipLowFloor:
+      'המרחק מהמחיר הנוכחי ועד למחיר היעד הנמוך ביותר של האנליסטים (תרחיש שמרני).',
     medianDispersion: 'חציון / סטיית תקן',
+    tipMedianDispersion:
+      'מחיר היעד החציוני וסטיית התקן (σ) בין תחזיות האנליסטים, המשקפים את מידת הפיזור בהערכות.',
     toWord: 'לעבר',
     streetHigh: 'יעד עליון',
     streetLow: 'יעד תחתון',
