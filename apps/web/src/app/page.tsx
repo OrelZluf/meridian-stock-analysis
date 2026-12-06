@@ -174,8 +174,8 @@ function TerminalView() {
     const nextSymbols = exists
       ? wl.symbols.filter((s) => s !== merged.symbol)
       : [...wl.symbols, merged.symbol];
-    await api.updateWatchlist(wlId, { symbols: nextSymbols });
-    await refreshWatchlists();
+    const res = await api.updateWatchlist(wlId, { symbols: nextSymbols });
+    await refreshWatchlists(res.watchlists, res.storage);
   };
 
   const handleCreateQuickWatchlist = async (e: React.FormEvent) => {
@@ -189,7 +189,7 @@ function TerminalView() {
         symbols: [merged.symbol],
       });
       setQuickWlName('');
-      await refreshWatchlists();
+      await refreshWatchlists(res.watchlists, res.storage);
       setWlFeedback(`${t('savedToDbToast')}: ${res.watchlist.name}`);
       setTimeout(() => setWlFeedback(null), 3000);
     } finally {

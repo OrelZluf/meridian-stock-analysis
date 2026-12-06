@@ -837,7 +837,7 @@ export class ServerlessMarketEngine {
     return getWatchlistRepository().getStorageInfo();
   }
 
-  private async hydrateMissingSymbols(symbols: string[]): Promise<void> {
+  async hydrateMissingSymbols(symbols: string[]): Promise<void> {
     const missing = Array.from(
       new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))
     ).filter((sym) => !this.equities.has(sym));
@@ -975,7 +975,11 @@ export function getServerEngine(): ServerlessMarketEngine {
   return globalForMeridian.__meridianLiveEngineV2;
 }
 
-export function jsonWithCompliance(body: Record<string, unknown>, status = 200): Response {
+export function jsonWithCompliance(
+  body: Record<string, unknown>,
+  status = 200,
+  extraHeaders?: Record<string, string>
+): Response {
   return Response.json(
     {
       ...body,
@@ -986,6 +990,7 @@ export function jsonWithCompliance(body: Record<string, unknown>, status = 200):
       headers: {
         'Cache-Control': 'no-store',
         'X-Platform': 'Meridian-Live-Market-Edge',
+        ...(extraHeaders ?? {}),
       },
     }
   );

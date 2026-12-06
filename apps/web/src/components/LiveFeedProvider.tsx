@@ -42,7 +42,7 @@ interface LiveFeedContextValue {
   syncVersion: number;
   lastSyncedAt: string | null;
   refreshNow: () => Promise<void>;
-  refreshWatchlists: () => Promise<void>;
+  refreshWatchlists: (updatedLists?: Watchlist[], storage?: WatchlistStorageInfo) => Promise<void>;
   refreshAlerts: () => Promise<void>;
   markAlertsRead: () => Promise<void>;
   dismissToast: (id: string) => void;
@@ -50,7 +50,27 @@ interface LiveFeedContextValue {
 }
 
 const INTERVAL_KEY = 'meridian_refresh_interval_min';
+const LOCAL_WL_BACKUP_KEY = 'meridian_saved_watchlists_v1';
 const LiveFeedContext = createContext<LiveFeedContextValue | null>(null);
+
+function readLocalWatchlistsBackup(): Watchlist[] | null {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_WL_BACKUP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as Watchlist[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalWatchlistsBackup(lists: Watchlist[]): void {
+  try {
+    window.localStorage.setItem(LOCAL_WL_BACKUP_KEY, JSON.stringify(lists));
+  } catch {
+    // Ignore storage access restrictions
+  }
+}
 
 export function LiveFeedProvider({ children }: { children: React.ReactNode }) {
   const [activeSymbol, setActiveSymbolState] = useState<string>('NVDA');
@@ -122,6 +142,48 @@ export function LiveFeedProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const reconcileWatchlists = useCallback(
+    (serverLists: Watchlist[], storage?: WatchlistStorageInfo, isExplicitMutation = false) => {
+      if (storage) setWatchlistStorage(storage);
+
+      // When running on persistent DB (PostgreSQL / local SQLite), server DB is authoritative
+      if (storage?.persistent) {
+        setWatchlists(serverLists);
+        return;
+      }
+
+      // When on ephemeral serverless (Vercel before Postgres is attached),
+      // mirror to localStorage and recover any custom lists if cookies were unavailable
+      if (isExplicitMutation) {
+        setWatchlists(serverLists);
+        writeLocalWatchlistsBackup(serverLists);
+        return;
+      }
+
+      const localBackup = readLocalWatchlistsBackup();
+      if (localBackup && localBackup.length > 0) {
+        const serverIds = new Set(serverLists.map((w) => w.id));
+        const missingFromServer = localBackup.filter((w) => !serverIds.has(w.id));
+        if (missingFromServer.length > 0) {
+          const merged = [...serverLists, ...missingFromServer];
+          setWatchlists(merged);
+          writeLocalWatchlistsBackup(merged);
+          // Re-sync missing lists back to server cookie in background
+          for (const mw of missingFromServer) {
+            void api
+              .createWatchlist({ name: mw.name, category: mw.category, symbols: mw.symbols })
+              .catch(() => {});
+          }
+          return;
+        }
+      }
+
+      setWatchlists(serverLists);
+      writeLocalWatchlistsBackup(serverLists);
+    },
+    []
+  );
+
   const loadSnapshot = useCallback(
     async (force = false) => {
       setIsRefreshing(true);
@@ -134,8 +196,7 @@ export function LiveFeedProvider({ children }: { children: React.ReactNode }) {
         ]);
 
         applyEquitiesUpdate(eqRes.equities);
-        setWatchlists(wlRes.watchlists);
-        if (wlRes.storage) setWatchlistStorage(wlRes.storage);
+        reconcileWatchlists(wlRes.watchlists, wlRes.storage, false);
         setAlertRules(alRes.rules);
         setAlertEvents(alRes.events);
         setTelemetry(sysRes.telemetry);
@@ -149,19 +210,27 @@ export function LiveFeedProvider({ children }: { children: React.ReactNode }) {
         setIsRefreshing(false);
       }
     },
-    [applyEquitiesUpdate]
+    [applyEquitiesUpdate, reconcileWatchlists]
   );
 
   const refreshNow = useCallback(async () => {
     await loadSnapshot(true);
   }, [loadSnapshot]);
 
-  const refreshWatchlists = useCallback(async () => {
-    const [res, eqRes] = await Promise.all([api.getWatchlists(), api.getEquities(false)]);
-    setWatchlists(res.watchlists);
-    if (res.storage) setWatchlistStorage(res.storage);
-    applyEquitiesUpdate(eqRes.equities);
-  }, [applyEquitiesUpdate]);
+  const refreshWatchlists = useCallback(
+    async (updatedLists?: Watchlist[], storage?: WatchlistStorageInfo) => {
+      if (updatedLists) {
+        reconcileWatchlists(updatedLists, storage ?? watchlistStorage ?? undefined, true);
+        const eqRes = await api.getEquities(false);
+        applyEquitiesUpdate(eqRes.equities);
+        return;
+      }
+      const [res, eqRes] = await Promise.all([api.getWatchlists(), api.getEquities(false)]);
+      reconcileWatchlists(res.watchlists, res.storage, true);
+      applyEquitiesUpdate(eqRes.equities);
+    },
+    [applyEquitiesUpdate, reconcileWatchlists, watchlistStorage]
+  );
 
   const refreshAlerts = useCallback(async () => {
     const res = await api.getAlerts();

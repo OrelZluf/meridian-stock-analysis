@@ -210,6 +210,7 @@ test.describe('Meridian Stock Analysis Platform — Live Data, ENG/HEB & Mobile 
     await page.goto('/system');
 
     await expect(page.getByText(/Immutable AI Synthesis Compliance Audit Trail/i)).toBeVisible();
+    await expect(page.locator('tbody tr').first()).toBeVisible();
     const auditRows = await page.locator('tbody tr').count();
     expect(auditRows).toBeGreaterThanOrEqual(5);
 

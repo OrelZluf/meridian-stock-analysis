@@ -59,6 +59,25 @@ export default function WatchlistsPage() {
   const [addTicker, setAddTicker] = useState('NVDA');
   const [customTicker, setCustomTicker] = useState('');
 
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem('meridian_selected_wl_id');
+      if (saved) setSelectedWlId(saved);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const selectWatchlist = (id: string) => {
+    setSelectedWlId(id);
+    try {
+      if (id) window.localStorage.setItem('meridian_selected_wl_id', id);
+      else window.localStorage.removeItem('meridian_selected_wl_id');
+    } catch {
+      // Ignore
+    }
+  };
+
   const [ruleSymbol, setRuleSymbol] = useState('NVDA');
   const [ruleType, setRuleType] = useState<AlertRuleType>('spread_above_pct');
   const [ruleThreshold, setRuleThreshold] = useState('20');
@@ -95,8 +114,8 @@ export default function WatchlistsPage() {
       const createdName = res.watchlist.name;
       setNewWlName('');
       setNewWlSymbols('');
-      await refreshWatchlists();
-      setSelectedWlId(res.watchlist.id);
+      await refreshWatchlists(res.watchlists, res.storage);
+      selectWatchlist(res.watchlist.id);
       flashSaved(createdName);
     } finally {
       setSavingWl(false);
@@ -113,11 +132,11 @@ export default function WatchlistsPage() {
     }
     setSavingWl(true);
     try {
-      await api.updateWatchlist(activeWl.id, {
+      const res = await api.updateWatchlist(activeWl.id, {
         symbols: [...activeWl.symbols, target],
       });
       setCustomTicker('');
-      await refreshWatchlists();
+      await refreshWatchlists(res.watchlists, res.storage);
       flashSaved(`${activeWl.name} (+${target})`);
     } finally {
       setSavingWl(false);
@@ -126,16 +145,16 @@ export default function WatchlistsPage() {
 
   const handleRemoveSymbol = async (sym: string) => {
     if (!activeWl) return;
-    await api.updateWatchlist(activeWl.id, {
+    const res = await api.updateWatchlist(activeWl.id, {
       symbols: activeWl.symbols.filter((s) => s !== sym),
     });
-    await refreshWatchlists();
+    await refreshWatchlists(res.watchlists, res.storage);
   };
 
   const handleDeleteWatchlist = async (id: string) => {
-    await api.deleteWatchlist(id);
-    await refreshWatchlists();
-    if (selectedWlId === id) setSelectedWlId('');
+    const res = await api.deleteWatchlist(id);
+    await refreshWatchlists(res.watchlists, res.storage);
+    if (selectedWlId === id) selectWatchlist('');
   };
 
   const handleCreateRule = async (e: React.FormEvent) => {
@@ -203,7 +222,7 @@ export default function WatchlistsPage() {
                 key={wl.id}
                 type="button"
                 className={`btn btn-sm ${activeWl?.id === wl.id ? 'btn-active' : ''}`}
-                onClick={() => setSelectedWlId(wl.id)}
+                onClick={() => selectWatchlist(wl.id)}
               >
                 <span>{wl.name}</span>
                 <span className="mono text-muted">({wl.symbols.length})</span>

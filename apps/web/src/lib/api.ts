@@ -30,6 +30,7 @@ export function getWsUrl(): string {
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {}),
@@ -90,16 +91,19 @@ export const api = {
     category: Watchlist['category'];
     symbols: string[];
   }) =>
-    apiFetch<{ watchlist: Watchlist; storage?: WatchlistStorageInfo }>('/api/watchlists', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    apiFetch<{ watchlist: Watchlist; watchlists?: Watchlist[]; storage?: WatchlistStorageInfo }>(
+      '/api/watchlists',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 
   updateWatchlist: (
     id: string,
     patch: { name?: string; category?: Watchlist['category']; symbols?: string[] }
   ) =>
-    apiFetch<{ watchlist: Watchlist; storage?: WatchlistStorageInfo }>(
+    apiFetch<{ watchlist: Watchlist; watchlists?: Watchlist[]; storage?: WatchlistStorageInfo }>(
       `/api/watchlists/${encodeURIComponent(id)}`,
       {
         method: 'PATCH',
@@ -108,9 +112,12 @@ export const api = {
     ),
 
   deleteWatchlist: (id: string) =>
-    apiFetch<{ deleted: boolean }>(`/api/watchlists/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
+    apiFetch<{ deleted: boolean; watchlists?: Watchlist[]; storage?: WatchlistStorageInfo }>(
+      `/api/watchlists/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 
   getAlerts: () =>
     apiFetch<{ rules: AlertRule[]; events: AlertEvent[] }>('/api/alerts'),
