@@ -223,11 +223,24 @@ export function PriceChart({
 
           <svg
             viewBox={`0 0 ${width} ${height}`}
-            style={{ width: '100%', height: '100%', display: 'block' }}
+            style={{ width: '100%', height: '100%', display: 'block', touchAction: 'pan-y' }}
             onMouseLeave={() => setHoverIdx(null)}
+            onTouchEnd={() => setHoverIdx(null)}
             onMouseMove={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
               const relX = ((e.clientX - rect.left) / rect.width) * width;
+              const idx = Math.floor(
+                ((relX - padLeft) / chartW) * viewCandles.length
+              );
+              if (idx >= 0 && idx < viewCandles.length) {
+                setHoverIdx(idx);
+              }
+            }}
+            onTouchMove={(e) => {
+              const touch = e.touches[0];
+              if (!touch) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const relX = ((touch.clientX - rect.left) / rect.width) * width;
               const idx = Math.floor(
                 ((relX - padLeft) / chartW) * viewCandles.length
               );

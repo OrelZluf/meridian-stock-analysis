@@ -37,6 +37,7 @@ function TerminalView() {
     setActiveSymbol,
     equitiesBySymbol,
     watchlists,
+    syncVersion,
     refreshWatchlists,
     refreshAlerts,
   } = useLiveFeed();
@@ -61,33 +62,36 @@ function TerminalView() {
     }
   }, [urlSymbol, setActiveSymbol]);
 
-  const loadDetail = useCallback(async (sym: string, isCancelled: () => boolean) => {
-    setLoadingDetail(true);
-    setNotFound(false);
-    try {
-      const res = await api.getEquityDetail(sym);
-      if (!isCancelled()) {
-        setDetail(res.equity);
+  const loadDetail = useCallback(
+    async (sym: string, force: boolean, isCancelled: () => boolean) => {
+      setLoadingDetail(true);
+      setNotFound(false);
+      try {
+        const res = await api.getEquityDetail(sym, force);
+        if (!isCancelled()) {
+          setDetail(res.equity);
+        }
+      } catch (err) {
+        console.error('Failed to fetch equity detail:', err);
+        if (!isCancelled()) {
+          setNotFound(true);
+        }
+      } finally {
+        if (!isCancelled()) {
+          setLoadingDetail(false);
+        }
       }
-    } catch (err) {
-      console.error('Failed to fetch equity detail:', err);
-      if (!isCancelled()) {
-        setNotFound(true);
-      }
-    } finally {
-      if (!isCancelled()) {
-        setLoadingDetail(false);
-      }
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     let cancelled = false;
-    void loadDetail(symbol, () => cancelled);
+    void loadDetail(symbol, syncVersion > 1, () => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [symbol, loadDetail]);
+  }, [symbol, syncVersion, loadDetail]);
 
   const liveSummary = equitiesBySymbol[symbol];
   const merged = useMemo(() => {

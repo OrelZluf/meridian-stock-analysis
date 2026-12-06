@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import {
   Activity,
   AlertTriangle,
@@ -10,6 +10,8 @@ import {
   Bookmark,
   CandlestickChart,
   Filter,
+  List,
+  RefreshCw,
   Search,
   ShieldCheck,
   X,
@@ -21,7 +23,6 @@ import { formatPrice, formatSignedPct, formatTimestamp } from '@/lib/format';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const router = useRouter();
   const { locale, setLocale, t } = useLanguage();
 
   const {
@@ -36,11 +37,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     dismissToast,
     telemetry,
     wsConnected,
+    isRefreshing,
+    refreshIntervalMin,
+    setRefreshIntervalMin,
+    refreshNow,
     setSystemMode,
   } = useLiveFeed();
 
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedWatchlistId, setSelectedWatchlistId] = useState<string>('');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
@@ -63,6 +69,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         setSearchOpen(true);
       } else if (e.key === 'Escape') {
         setSearchOpen(false);
+        setDrawerOpen(false);
         searchInputRef.current?.blur();
       }
     };
@@ -97,6 +104,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       .slice(0, 8);
   }, [equities, query]);
 
+  const rawTypedTicker = useMemo(() => {
+    const cleaned = query.trim().toUpperCase();
+    if (/^[A-Z][A-Z0-9.-]{0,6}$/.test(cleaned) && !equitiesBySymbol[cleaned]) {
+      return cleaned;
+    }
+    return null;
+  }, [query, equitiesBySymbol]);
+
   const activeWatchlist = useMemo(
     () => watchlists.find((w) => w.id === selectedWatchlistId) ?? watchlists[0],
     [watchlists, selectedWatchlistId]
@@ -112,14 +127,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [activeWatchlist, equitiesBySymbol, equities]);
 
   const jumpToSymbol = (symbol: string) => {
+    const clean = symbol.trim().toUpperCase();
+    if (!clean) return;
     setSearchOpen(false);
+    setDrawerOpen(false);
     setQuery('');
-    setActiveSymbol(symbol);
-    const target = `/?symbol=${encodeURIComponent(symbol)}`;
-    if (pathname === '/') {
-      router.push(target);
-    } else {
-      window.location.assign(target);
+    setActiveSymbol(clean);
+    window.location.assign(`/?symbol=${encodeURIComponent(clean)}`);
+  };
+
+  const handleSearchEnter = () => {
+    const exact = query.trim().toUpperCase();
+    if (exact && equitiesBySymbol[exact]) {
+      jumpToSymbol(exact);
+      return;
+    }
+    if (searchMatches.length > 0) {
+      jumpToSymbol(searchMatches[0].symbol);
+      return;
+    }
+    if (rawTypedTicker) {
+      jumpToSymbol(rawTypedTicker);
     }
   };
 
@@ -131,19 +159,177 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         ? 'rest'
         : 'live';
 
-  const modeLabel =
-    dataMode === 'delayed'
-      ? t('delayedFeed')
-      : dataMode === 'rest_fallback'
-        ? `${t('restPoll')} · ${telemetry?.simulatedLatencyMs ?? 720}ms`
-        : wsConnected
-          ? `${t('liveWs')} · ${telemetry?.simulatedLatencyMs ?? 42}ms`
-          : t('reconnecting');
+  const renderWatchlistStrip = (idPrefix: string) => (
+    <>
+      {watchlists.length > 0 && (
+        <select
+          aria-label={t('liveWatchlistStrip')}
+          className="rail-watchlist-select"
+          value={activeWatchlist?.id ?? ''}
+          onChange={(e) => setSelectedWatchlistId(e.target.value)}
+        >
+          {watchlists.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name} ({w.symbols.length})
+            </option>
+          ))}
+        </select>
+      )}
+
+      <div className="ticker-list">
+        {railSymbols.map((eq) => {
+          const isSelected = pathname === '/' && activeSymbol === eq.symbol;
+          const flash = flashMap[eq.symbol];
+          const spreadColor =
+            eq.spread.zone === 'upside'
+              ? 'text-up'
+              : eq.spread.zone === 'overvalued'
+                ? 'text-down'
+                : 'text-fair';
+          return (
+            <button
+              key={eq.symbol}
+              type="button"
+              id={`${idPrefix}-ticker-${eq.symbol}`}
+              onClick={() => jumpToSymbol(eq.symbol)}
+              className={`ticker-row ${isSelected ? 'selected' : ''} ${
+                flash === 'up'
+                  ? 'flash-up'
+                  : flash === 'down'
+                    ? 'flash-down'
+                    : ''
+              }`}
+            >
+              <div>
+                <div className="ticker-sym mono">{eq.symbol}</div>
+                <div className="ticker-sub">{eq.name}</div>
+              </div>
+              <div className="ticker-right">
+                <div className="ticker-price mono">
+                  {formatPrice(eq.tick.lastPrice)}
+                </div>
+                <div className={`ticker-spread mono ${spreadColor}`}>
+                  {formatSignedPct(eq.spread.meanSpreadPct, 1)}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+
+  const renderSearchBox = (inputId: string, ref?: React.RefObject<HTMLInputElement | null>) => (
+    <div className="search-input-box">
+      <Search size={14} className="text-muted" />
+      <input
+        ref={ref}
+        id={inputId}
+        type="text"
+        value={query}
+        onFocus={() => setSearchOpen(true)}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setSearchOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            handleSearchEnter();
+          }
+        }}
+        placeholder={t('searchPlaceholder')}
+        aria-label={t('searchPlaceholder')}
+      />
+      <span className="kbd-hint hide-mobile">/</span>
+    </div>
+  );
+
+  const renderSearchDropdown = () =>
+    searchOpen && (
+      <div className="search-dropdown" role="listbox">
+        {rawTypedTicker && (
+          <button
+            type="button"
+            className="search-item"
+            onClick={() => jumpToSymbol(rawTypedTicker)}
+          >
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span className="mono text-info" style={{ fontWeight: 700 }}>
+                  {rawTypedTicker}
+                </span>
+                <span className="text-secondary" style={{ fontSize: 11.5 }}>
+                  {t('lookupTicker')} ({rawTypedTicker})
+                </span>
+              </div>
+            </div>
+            <span className="pill pill-info mono">LIVE</span>
+          </button>
+        )}
+        {searchMatches.length === 0 && !rawTypedTicker ? (
+          <div style={{ padding: '12px', color: 'var(--text-muted)' }}>
+            {t('noMatches')}
+          </div>
+        ) : (
+          searchMatches.map((eq) => (
+            <button
+              key={eq.symbol}
+              type="button"
+              className="search-item"
+              onClick={() => jumpToSymbol(eq.symbol)}
+            >
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span className="mono" style={{ fontWeight: 700 }}>
+                    {eq.symbol}
+                  </span>
+                  <span className="text-secondary" style={{ fontSize: 11.5 }}>
+                    {eq.name}
+                  </span>
+                </div>
+                <div className="text-muted" style={{ fontSize: 10.5 }}>
+                  {eq.exchange} · {translateSector(eq.sector, locale)} ·{' '}
+                  {eq.consensus.analystCount} {t('analysts')}
+                </div>
+              </div>
+              <div style={{ textAlign: locale === 'he' ? 'left' : 'right' }}>
+                <div className="mono" style={{ fontWeight: 650 }}>
+                  {formatPrice(eq.tick.lastPrice)}
+                </div>
+                <div
+                  className={`mono ${
+                    eq.spread.zone === 'upside'
+                      ? 'text-up'
+                      : eq.spread.zone === 'overvalued'
+                        ? 'text-down'
+                        : 'text-fair'
+                  }`}
+                  style={{ fontSize: 11, fontWeight: 600 }}
+                >
+                  {formatSignedPct(eq.spread.meanSpreadPct, 1)} {t('vsTgt')}
+                </div>
+              </div>
+            </button>
+          ))
+        )}
+      </div>
+    );
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
+          <button
+            type="button"
+            id="mobile-drawer-btn"
+            className="alert-btn show-mobile-only"
+            aria-label={t('watchlistsDrawerTitle')}
+            onClick={() => setDrawerOpen(true)}
+          >
+            <List size={16} />
+          </button>
+
           <Link href="/" className="brand-mark" id="brand-home-link">
             <span className="brand-cube" aria-hidden="true">
               <CandlestickChart size={14} />
@@ -151,80 +337,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span>{t('brand')}</span>
           </Link>
 
-          <div className="search-wrap" ref={searchWrapRef}>
-            <div className="search-input-box">
-              <Search size={14} className="text-muted" />
-              <input
-                ref={searchInputRef}
-                id="global-symbol-search"
-                type="text"
-                value={query}
-                onFocus={() => setSearchOpen(true)}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setSearchOpen(true);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && searchMatches.length > 0) {
-                    jumpToSymbol(searchMatches[0].symbol);
-                  }
-                }}
-                placeholder={t('searchPlaceholder')}
-                aria-label={t('searchPlaceholder')}
-              />
-              <span className="kbd-hint">/</span>
-            </div>
-
-            {searchOpen && (
-              <div className="search-dropdown" role="listbox">
-                {searchMatches.length === 0 ? (
-                  <div style={{ padding: '12px', color: 'var(--text-muted)' }}>
-                    {t('noMatches')}
-                  </div>
-                ) : (
-                  searchMatches.map((eq) => (
-                    <button
-                      key={eq.symbol}
-                      type="button"
-                      className="search-item"
-                      onClick={() => jumpToSymbol(eq.symbol)}
-                    >
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <span className="mono" style={{ fontWeight: 700 }}>
-                            {eq.symbol}
-                          </span>
-                          <span className="text-secondary" style={{ fontSize: 11.5 }}>
-                            {eq.name}
-                          </span>
-                        </div>
-                        <div className="text-muted" style={{ fontSize: 10.5 }}>
-                          {eq.exchange} · {translateSector(eq.sector, locale)} ·{' '}
-                          {eq.consensus.analystCount} {t('analysts')}
-                        </div>
-                      </div>
-                      <div style={{ textAlign: locale === 'he' ? 'left' : 'right' }}>
-                        <div className="mono" style={{ fontWeight: 650 }}>
-                          {formatPrice(eq.tick.lastPrice)}
-                        </div>
-                        <div
-                          className={`mono ${
-                            eq.spread.zone === 'upside'
-                              ? 'text-up'
-                              : eq.spread.zone === 'overvalued'
-                                ? 'text-down'
-                                : 'text-fair'
-                          }`}
-                          style={{ fontSize: 11, fontWeight: 600 }}
-                        >
-                          {formatSignedPct(eq.spread.meanSpreadPct, 1)} {t('vsTgt')}
-                        </div>
-                      </div>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
+          <div className="search-wrap hide-mobile" ref={searchWrapRef}>
+            {renderSearchBox('global-symbol-search', searchInputRef)}
+            {renderSearchDropdown()}
           </div>
         </div>
 
@@ -256,24 +371,74 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
           </div>
 
-          <div className="status-chip mono" title="Extended Hours Continuous Stream Coverage">
+          {/* 1m / 5m Live Sync Cadence Toggle (Desktop & Tablet) */}
+          <div
+            className="lang-switch hide-mobile"
+            role="group"
+            aria-label="Live refresh cadence"
+            id="cadence-switcher"
+            title="Live market sync interval (1m or 5m)"
+          >
+            <button
+              type="button"
+              id="cadence-1m"
+              className={`lang-btn ${refreshIntervalMin === 1 ? 'active' : ''}`}
+              onClick={() => setRefreshIntervalMin(1)}
+            >
+              1m
+            </button>
+            <button
+              type="button"
+              id="cadence-5m"
+              className={`lang-btn ${refreshIntervalMin === 5 ? 'active' : ''}`}
+              onClick={() => setRefreshIntervalMin(5)}
+            >
+              5m
+            </button>
+          </div>
+
+          <div className="status-chip mono hide-tablet" title="Extended Hours Continuous Stream Coverage">
             <span>{translateSession(telemetry?.marketSession ?? 'REGULAR', locale)}</span>
           </div>
 
           <a
             href="/system"
             id="feed-status-indicator"
-            className={`status-chip mono ${modeClass}`}
+            className={`status-chip ${modeClass}`}
             title={t('navSystem')}
           >
             <span className="status-dot" />
-            <span>{modeLabel}</span>
+            <span>
+              {dataMode === 'delayed' ? (
+                t('delayedFeed')
+              ) : dataMode === 'rest_fallback' ? (
+                t('restPoll')
+              ) : wsConnected ? (
+                <>
+                  {t('liveWs')} · <span className="mono">{refreshIntervalMin}m</span>
+                </>
+              ) : (
+                t('reconnecting')
+              )}
+            </span>
           </a>
+
+          <button
+            type="button"
+            id="btn-refresh-live"
+            className="alert-btn"
+            onClick={() => void refreshNow()}
+            disabled={isRefreshing}
+            aria-label={t('refreshNow')}
+            title={t('refreshNow')}
+          >
+            <RefreshCw size={14} className={isRefreshing ? 'spin' : ''} />
+          </button>
 
           <a
             href="/watchlists#alerts"
             id="alerts-bell-link"
-            className="alert-btn"
+            className="alert-btn hide-mobile"
             aria-label={t('navWatchlists')}
             title={t('navWatchlists')}
           >
@@ -285,6 +450,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
+      {/* Mobile Full-Width Ticker Search Bar */}
+      <div className="mobile-search-bar show-mobile-only">
+        <div style={{ position: 'relative', width: '100%' }}>
+          {renderSearchBox('mobile-symbol-search')}
+          {renderSearchDropdown()}
+        </div>
+      </div>
+
       {/* Persistent Degraded / 15-Minute Delayed Fallback Status Banner */}
       {dataMode !== 'live_ws' && (
         <div
@@ -293,7 +466,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           id="degraded-feed-banner"
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <AlertTriangle size={14} />
+            <AlertTriangle size={14} style={{ flexShrink: 0 }} />
             {dataMode === 'delayed' ? (
               <span>
                 <strong>{t('degradedDelayedTitle')}</strong>{' '}
@@ -317,7 +490,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
 
       <div className="workspace-body">
-        <aside className="nav-rail" aria-label={t('workspace')}>
+        {/* Desktop Navigation & Live Watchlist Rail */}
+        <aside className="nav-rail hide-mobile" aria-label={t('workspace')}>
           <nav className="rail-section">
             <div className="rail-label">{t('workspace')}</div>
             <a
@@ -372,61 +546,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <div className="rail-section" style={{ flex: 1, borderBottom: 'none' }}>
             <div className="rail-label">{t('liveWatchlistStrip')}</div>
-            {watchlists.length > 0 && (
-              <select
-                aria-label={t('liveWatchlistStrip')}
-                className="rail-watchlist-select"
-                value={activeWatchlist?.id ?? ''}
-                onChange={(e) => setSelectedWatchlistId(e.target.value)}
-              >
-                {watchlists.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name} ({w.symbols.length})
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <div className="ticker-list">
-              {railSymbols.map((eq) => {
-                const isSelected = pathname === '/' && activeSymbol === eq.symbol;
-                const flash = flashMap[eq.symbol];
-                const spreadColor =
-                  eq.spread.zone === 'upside'
-                    ? 'text-up'
-                    : eq.spread.zone === 'overvalued'
-                      ? 'text-down'
-                      : 'text-fair';
-                return (
-                  <button
-                    key={eq.symbol}
-                    type="button"
-                    id={`rail-ticker-${eq.symbol}`}
-                    onClick={() => jumpToSymbol(eq.symbol)}
-                    className={`ticker-row ${isSelected ? 'selected' : ''} ${
-                      flash === 'up'
-                        ? 'flash-up'
-                        : flash === 'down'
-                          ? 'flash-down'
-                          : ''
-                    }`}
-                  >
-                    <div>
-                      <div className="ticker-sym mono">{eq.symbol}</div>
-                      <div className="ticker-sub">{eq.name}</div>
-                    </div>
-                    <div className="ticker-right">
-                      <div className="ticker-price mono">
-                        {formatPrice(eq.tick.lastPrice)}
-                      </div>
-                      <div className={`ticker-spread mono ${spreadColor}`}>
-                        {formatSignedPct(eq.spread.meanSpreadPct, 1)}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+            {renderWatchlistStrip('rail')}
           </div>
         </aside>
 
@@ -444,6 +564,96 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </footer>
         </main>
       </div>
+
+      {/* Mobile Slide-Over Watchlists Drawer */}
+      {drawerOpen && (
+        <div
+          className="mobile-drawer-backdrop"
+          onClick={() => setDrawerOpen(false)}
+          id="mobile-watchlist-drawer"
+        >
+          <aside className="mobile-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="panel-header">
+              <span className="panel-title">{t('liveWatchlistStrip')}</span>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setDrawerOpen(false)}
+                aria-label={t('close')}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div style={{ padding: 12, overflowY: 'auto', flex: 1 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 10,
+                }}
+              >
+                <span className="text-muted" style={{ fontSize: 11 }}>
+                  {t('feedSync')}
+                </span>
+                <div className="lang-switch">
+                  <button
+                    type="button"
+                    className={`lang-btn ${refreshIntervalMin === 1 ? 'active' : ''}`}
+                    onClick={() => setRefreshIntervalMin(1)}
+                  >
+                    1m
+                  </button>
+                  <button
+                    type="button"
+                    className={`lang-btn ${refreshIntervalMin === 5 ? 'active' : ''}`}
+                    onClick={() => setRefreshIntervalMin(5)}
+                  >
+                    5m
+                  </button>
+                </div>
+              </div>
+              {renderWatchlistStrip('drawer')}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Mobile Fixed Bottom Navigation Bar */}
+      <nav className="mobile-bottom-nav show-mobile-only" aria-label="Mobile Navigation">
+        <a
+          href={`/?symbol=${encodeURIComponent(activeSymbol)}`}
+          id="mobile-nav-terminal"
+          className={`mobile-tab ${pathname === '/' ? 'active' : ''}`}
+        >
+          <CandlestickChart size={18} />
+          <span>{t('navTerminalShort')}</span>
+        </a>
+        <a
+          href="/screener"
+          id="mobile-nav-screener"
+          className={`mobile-tab ${pathname === '/screener' ? 'active' : ''}`}
+        >
+          <Filter size={18} />
+          <span>{t('navScreenerShort')}</span>
+        </a>
+        <a
+          href="/watchlists"
+          id="mobile-nav-watchlists"
+          className={`mobile-tab ${pathname === '/watchlists' ? 'active' : ''}`}
+        >
+          <Bookmark size={18} />
+          <span>{t('navWatchlistsShort')}</span>
+        </a>
+        <a
+          href="/system"
+          id="mobile-nav-system"
+          className={`mobile-tab ${pathname === '/system' ? 'active' : ''}`}
+        >
+          <Activity size={18} />
+          <span>{t('navSystemShort')}</span>
+        </a>
+      </nav>
 
       {/* Live Smart Alert Toast Stack */}
       {toasts.length > 0 && (

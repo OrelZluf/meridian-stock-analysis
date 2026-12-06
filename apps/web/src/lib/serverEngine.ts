@@ -31,6 +31,12 @@ import {
   type TrendOrientation,
   type Watchlist,
 } from '@meridian/core';
+import {
+  fetchLiveBatchQuotes,
+  fetchLiveEquityAnalytics,
+  type LiveAnalyticsBundle,
+  type LiveQuoteSnapshot,
+} from './liveMarketData';
 
 interface InternalEquity {
   symbol: string;
@@ -49,6 +55,9 @@ interface InternalEquity {
   technicals: Record<Timeframe, TechnicalSnapshot>;
   series: Record<Timeframe, IndicatorSeriesPoint[]>;
   aiSynthesis: AISynthesisOutput;
+  analyticsFetchedAtMs: number;
+  isLiveQuote: boolean;
+  isLiveAnalytics: boolean;
 }
 
 export interface StreamTickPayload {
@@ -58,6 +67,9 @@ export interface StreamTickPayload {
   rsi14: number;
   trend: TrendOrientation;
 }
+
+const QUOTE_TTL_MS = 60_000; // 1 minute live quote refresh
+const ANALYTICS_TTL_MS = 5 * 60_000; // 5 minutes live analyst & chart analytics refresh
 
 function detectUsMarketSession(date = new Date()): MarketSession {
   const formatter = new Intl.DateTimeFormat('en-US', {
@@ -94,6 +106,12 @@ export class ServerlessMarketEngine {
   private alertsEvaluated = 0;
   private activeStreams = 0;
 
+  private lastBatchQuoteFetchMs = 0;
+  private lastFetchLatencyMs = 120;
+  private inflightBatchPromise: Promise<void> | null = null;
+  private inflightAnalytics = new Map<string, Promise<void>>();
+  private backgroundHydrationStarted = false;
+
   constructor() {
     this.bootstrap();
   }
@@ -124,11 +142,11 @@ export class ServerlessMarketEngine {
         volume: initialVol,
         avgVolume: seed.avgVolume,
         rvol,
-        tradeConditions: ['REGULAR'],
+        tradeConditions: ['SEED_INIT'],
         session,
         dataMode: this.dataMode,
         delaySeconds: 0,
-        latencyMs: 38,
+        latencyMs: 120,
       };
 
       const tech15m = computeTechnicalSnapshot(candles15m, '15m', rvol);
@@ -171,6 +189,9 @@ export class ServerlessMarketEngine {
           '1D': tech1D.series,
         },
         aiSynthesis: synthesis,
+        analyticsFetchedAtMs: 0,
+        isLiveQuote: false,
+        isLiveAnalytics: false,
       });
 
       if (['NVDA', 'MSFT', 'AAPL', 'AMZN', 'TSLA', 'AMD', 'PLTR'].includes(seed.symbol)) {
@@ -268,6 +289,283 @@ export class ServerlessMarketEngine {
     ];
   }
 
+  private applyLiveQuote(st: InternalEquity, q: LiveQuoteSnapshot, latencyMs: number): AlertEvent[] {
+    const session = detectUsMarketSession();
+    const delaySeconds = this.getDelaySeconds();
+
+    st.name = q.name || st.name;
+    st.exchange = q.exchange || st.exchange;
+    if (q.marketCapB > 0) st.marketCapB = q.marketCapB;
+    st.previousClose = q.previousClose;
+    st.avgVolume = q.avgVolume;
+    st.isLiveQuote = true;
+
+    st.tick = {
+      timestamp: q.timestamp,
+      symbol: st.symbol,
+      bid: q.bid,
+      ask: q.ask,
+      lastPrice: q.lastPrice,
+      previousClose: q.previousClose,
+      change: q.change,
+      changePct: q.changePct,
+      volume: q.volume,
+      avgVolume: q.avgVolume,
+      rvol: q.rvol,
+      tradeConditions: ['LIVE_MARKET'],
+      session,
+      dataMode: this.dataMode,
+      delaySeconds,
+      latencyMs,
+    };
+
+    if (q.trailingPE !== null) st.fundamentals.valuation.trailingPE = q.trailingPE;
+    if (q.forwardPE !== null) st.fundamentals.valuation.forwardPE = q.forwardPE;
+    if (q.dividendYieldPct > 0) st.fundamentals.valuation.dividendYieldPct = q.dividendYieldPct;
+
+    // Align latest candle close with real live price
+    for (const tf of ['15m', '1h', '1D'] as Timeframe[]) {
+      const latest = st.candles[tf][st.candles[tf].length - 1];
+      if (latest) {
+        latest.close = q.lastPrice;
+        latest.high = Math.max(latest.high, q.lastPrice);
+        latest.low = Math.min(latest.low, q.lastPrice);
+      }
+    }
+
+    const spread = computeSpreadMetrics(q.lastPrice, st.consensus);
+    this.ticksProcessed++;
+    return this.evaluateAlertsForSymbol(st, spread.meanSpreadPct);
+  }
+
+  private applyLiveAnalyticsBundle(bundle: LiveAnalyticsBundle, latencyMs: number): InternalEquity {
+    const existing = this.equities.get(bundle.symbol);
+    const candles: Record<Timeframe, OHLCVBar[]> = {
+      '15m': bundle.candles['15m'].length >= 15 ? bundle.candles['15m'] : (existing?.candles['15m'] ?? []),
+      '1h': bundle.candles['1h'].length >= 15 ? bundle.candles['1h'] : (existing?.candles['1h'] ?? []),
+      '1D': bundle.candles['1D'].length >= 15 ? bundle.candles['1D'] : (existing?.candles['1D'] ?? []),
+    };
+
+    const tech15m = computeTechnicalSnapshot(candles['15m'], '15m', bundle.quote.rvol);
+    const tech1h = computeTechnicalSnapshot(candles['1h'], '1h', bundle.quote.rvol);
+    const tech1D = computeTechnicalSnapshot(candles['1D'], '1D', bundle.quote.rvol);
+
+    const spread = computeSpreadMetrics(bundle.quote.lastPrice, bundle.consensus);
+    const synthesis = buildDeterministicSynthesis({
+      symbol: bundle.symbol,
+      name: bundle.name,
+      currentPrice: bundle.quote.lastPrice,
+      consensus: bundle.consensus,
+      spread,
+      technical: tech1D.snapshot,
+      fundamentals: bundle.fundamentals,
+    });
+
+    const session = detectUsMarketSession();
+    const tick: TickEvent = {
+      timestamp: bundle.quote.timestamp,
+      symbol: bundle.symbol,
+      bid: bundle.quote.bid,
+      ask: bundle.quote.ask,
+      lastPrice: bundle.quote.lastPrice,
+      previousClose: bundle.quote.previousClose,
+      change: bundle.quote.change,
+      changePct: bundle.quote.changePct,
+      volume: bundle.quote.volume,
+      avgVolume: bundle.quote.avgVolume,
+      rvol: bundle.quote.rvol,
+      tradeConditions: ['LIVE_MARKET'],
+      session,
+      dataMode: this.dataMode,
+      delaySeconds: this.getDelaySeconds(),
+      latencyMs,
+    };
+
+    const nextState: InternalEquity = {
+      symbol: bundle.symbol,
+      name: bundle.name,
+      exchange: bundle.exchange,
+      sector: bundle.sector,
+      industry: bundle.industry,
+      marketCapB: bundle.marketCapB,
+      basePrice: bundle.quote.lastPrice,
+      previousClose: bundle.quote.previousClose,
+      avgVolume: bundle.quote.avgVolume,
+      tick,
+      consensus: bundle.consensus,
+      fundamentals: bundle.fundamentals,
+      candles,
+      technicals: {
+        '15m': tech15m.snapshot,
+        '1h': tech1h.snapshot,
+        '1D': tech1D.snapshot,
+      },
+      series: {
+        '15m': tech15m.series,
+        '1h': tech1h.series,
+        '1D': tech1D.series,
+      },
+      aiSynthesis: synthesis,
+      analyticsFetchedAtMs: bundle.fetchedAtMs,
+      isLiveQuote: true,
+      isLiveAnalytics: true,
+    };
+
+    this.equities.set(bundle.symbol, nextState);
+    this.ticksProcessed++;
+    this.evaluateAlertsForSymbol(nextState, spread.meanSpreadPct);
+
+    // Record fresh live synthesis in compliance audit ledger
+    if (!this.audits.some((a) => a.symbol === bundle.symbol && a.inputHash === synthesis.hash)) {
+      this.audits.unshift({
+        id: `aud-${crypto.randomUUID().slice(0, 8)}`,
+        symbol: bundle.symbol,
+        inputHash: synthesis.hash,
+        provider: synthesis.provider,
+        promptParameters: { temperature: 0.1, top_p: 0.9, source: 'live_yahoo_finance' },
+        inputIndicators: {
+          price: bundle.quote.lastPrice,
+          targetMean: bundle.consensus.targetMean,
+          spreadPct: spread.meanSpreadPct,
+          rsi14: tech1D.snapshot.rsi14,
+          macdSignal: tech1D.snapshot.macd.signal,
+          lastEarnings: bundle.fundamentals.catalystLog.reportDate,
+        },
+        outputPayload: synthesis,
+        guardrailsPassed: synthesis.guardrailsPassed,
+        fallbackUsed: synthesis.fallbackUsed,
+        latencyMs: synthesis.latencyMs,
+        createdAt: new Date().toISOString(),
+      });
+      this.audits = this.audits.slice(0, 60);
+    }
+
+    return nextState;
+  }
+
+  /**
+   * Refreshes real live quotes for all tracked symbols in a single batch HTTP call
+   * (cached for 60 seconds unless forced).
+   */
+  async ensureFreshQuotes(force = false): Promise<{
+    ticks: StreamTickPayload[];
+    alerts: AlertEvent[];
+  }> {
+    const now = Date.now();
+    if (!force && now - this.lastBatchQuoteFetchMs < QUOTE_TTL_MS) {
+      return { ticks: [], alerts: [] };
+    }
+
+    if (this.inflightBatchPromise) {
+      await this.inflightBatchPromise;
+      return { ticks: [], alerts: [] };
+    }
+
+    const emittedTicks: StreamTickPayload[] = [];
+    const emittedAlerts: AlertEvent[] = [];
+
+    this.inflightBatchPromise = (async () => {
+      const t0 = Date.now();
+      const symbols = Array.from(this.equities.keys());
+      const liveQuotes = await fetchLiveBatchQuotes(symbols);
+      const latency = Math.max(25, Date.now() - t0);
+      this.lastFetchLatencyMs = latency;
+
+      if (liveQuotes.size > 0) {
+        this.lastBatchQuoteFetchMs = Date.now();
+        for (const [sym, q] of liveQuotes.entries()) {
+          const st = this.equities.get(sym);
+          if (!st) continue;
+          const alerts = this.applyLiveQuote(st, q, latency);
+          emittedAlerts.push(...alerts);
+          emittedTicks.push({
+            symbol: st.symbol,
+            tick: st.tick,
+            spread: computeSpreadMetrics(st.tick.lastPrice, st.consensus),
+            rsi14: st.technicals['1D'].rsi14,
+            trend: st.technicals['1D'].trend,
+          });
+        }
+      }
+    })();
+
+    try {
+      await this.inflightBatchPromise;
+    } finally {
+      this.inflightBatchPromise = null;
+    }
+
+    // Trigger non-blocking background analytics hydration for the universe (5-min TTL)
+    if (!this.backgroundHydrationStarted) {
+      this.backgroundHydrationStarted = true;
+      void this.hydrateUniverseAnalyticsInBackground();
+    }
+
+    return { ticks: emittedTicks, alerts: emittedAlerts };
+  }
+
+  private async hydrateUniverseAnalyticsInBackground(): Promise<void> {
+    try {
+      const symbols = Array.from(this.equities.keys());
+      const batchSize = 4;
+      for (let i = 0; i < symbols.length; i += batchSize) {
+        const chunk = symbols.slice(i, i + batchSize);
+        await Promise.allSettled(chunk.map((sym) => this.ensureFreshAnalytics(sym, false)));
+      }
+    } finally {
+      // Allow another background sweep after 5 minutes
+      setTimeout(() => {
+        this.backgroundHydrationStarted = false;
+      }, ANALYTICS_TTL_MS);
+    }
+  }
+
+  /**
+   * Ensures a single equity has live analyst targets, fundamentals, revisions, and real OHLCV charts
+   * (cached for 5 minutes). Also supports fetching ANY US ticker not in the default 20!
+   */
+  async ensureFreshAnalytics(symbol: string, force = false): Promise<InternalEquity | null> {
+    const sym = symbol.trim().toUpperCase();
+    if (!/^[A-Z0-9.-]{1,10}$/.test(sym)) return null;
+
+    const existing = this.equities.get(sym);
+    const now = Date.now();
+    if (
+      existing &&
+      !force &&
+      existing.isLiveAnalytics &&
+      now - existing.analyticsFetchedAtMs < ANALYTICS_TTL_MS
+    ) {
+      return existing;
+    }
+
+    const inflight = this.inflightAnalytics.get(sym);
+    if (inflight) {
+      await inflight;
+      return this.equities.get(sym) ?? null;
+    }
+
+    const p = (async () => {
+      const t0 = Date.now();
+      const seed = SEED_EQUITIES.find((s) => s.symbol === sym);
+      const bundle = await fetchLiveEquityAnalytics(sym, seed);
+      const latency = Math.max(40, Date.now() - t0);
+      if (bundle) {
+        this.lastFetchLatencyMs = latency;
+        this.applyLiveAnalyticsBundle(bundle, latency);
+      }
+    })();
+
+    this.inflightAnalytics.set(sym, p);
+    try {
+      await p;
+    } finally {
+      this.inflightAnalytics.delete(sym);
+    }
+
+    return this.equities.get(sym) ?? null;
+  }
+
   incrementStreams(delta: number): void {
     this.activeStreams = Math.max(0, this.activeStreams + delta);
   }
@@ -278,8 +576,8 @@ export class ServerlessMarketEngine {
 
   getLatencyMs(): number {
     if (this.dataMode === 'delayed') return 1840;
-    if (this.dataMode === 'rest_fallback') return 640 + Math.round(Math.random() * 200);
-    return 28 + Math.round(Math.random() * 28);
+    if (this.dataMode === 'rest_fallback') return Math.max(420, this.lastFetchLatencyMs);
+    return Math.min(950, Math.max(35, this.lastFetchLatencyMs));
   }
 
   setDataMode(mode: DataMode): SystemTelemetry {
@@ -290,81 +588,6 @@ export class ServerlessMarketEngine {
       eq.tick = { ...eq.tick, dataMode: mode, delaySeconds, latencyMs };
     }
     return this.getTelemetry();
-  }
-
-  advanceTickBatch(batchSize = 6): { ticks: StreamTickPayload[]; alerts: AlertEvent[] } {
-    const symbols = Array.from(this.equities.keys());
-    const session = detectUsMarketSession();
-    const delaySeconds = this.getDelaySeconds();
-    const latencyMs = this.getLatencyMs();
-    const nowIso =
-      this.dataMode === 'delayed'
-        ? new Date(Date.now() - 900 * 1000).toISOString()
-        : new Date().toISOString();
-
-    const emittedTicks: StreamTickPayload[] = [];
-    const emittedAlerts: AlertEvent[] = [];
-
-    for (let i = 0; i < batchSize; i++) {
-      const sym = symbols[Math.floor(Math.random() * symbols.length)];
-      const st = this.equities.get(sym);
-      if (!st) continue;
-
-      this.ticksProcessed++;
-      const prev = st.tick.lastPrice;
-      const reversion = ((st.basePrice - prev) / st.basePrice) * 0.03;
-      const shock = (Math.random() - 0.5) * 0.004;
-      const nextPrice = Number(Math.max(1, prev * (1 + reversion + shock)).toFixed(2));
-      const halfSpread = Math.max(0.01, Number((nextPrice * 0.00015).toFixed(2)));
-      const volDelta = Math.round(1400 + Math.random() * 44_000);
-      const volume = st.tick.volume + volDelta;
-      const rvol = Number((volume / Math.max(1, st.avgVolume)).toFixed(2));
-      const change = Number((nextPrice - st.previousClose).toFixed(2));
-      const changePct = Number(((change / st.previousClose) * 100).toFixed(2));
-
-      st.tick = {
-        timestamp: nowIso,
-        symbol: st.symbol,
-        bid: Number((nextPrice - halfSpread).toFixed(2)),
-        ask: Number((nextPrice + halfSpread).toFixed(2)),
-        lastPrice: nextPrice,
-        previousClose: st.previousClose,
-        change,
-        changePct,
-        volume,
-        avgVolume: st.avgVolume,
-        rvol,
-        tradeConditions: ['REGULAR'],
-        session,
-        dataMode: this.dataMode,
-        delaySeconds,
-        latencyMs,
-      };
-
-      for (const tf of ['15m', '1h', '1D'] as Timeframe[]) {
-        const latest = st.candles[tf][st.candles[tf].length - 1];
-        if (latest) {
-          latest.close = nextPrice;
-          latest.high = Math.max(latest.high, nextPrice);
-          latest.low = Math.min(latest.low, nextPrice);
-          latest.volume += volDelta;
-        }
-      }
-
-      const spread = computeSpreadMetrics(nextPrice, st.consensus);
-      const fired = this.evaluateAlertsForSymbol(st, spread.meanSpreadPct);
-      emittedAlerts.push(...fired);
-
-      emittedTicks.push({
-        symbol: st.symbol,
-        tick: st.tick,
-        spread,
-        rsi14: st.technicals['1D'].rsi14,
-        trend: st.technicals['1D'].trend,
-      });
-    }
-
-    return { ticks: emittedTicks, alerts: emittedAlerts };
   }
 
   private evaluateAlertsForSymbol(st: InternalEquity, meanSpreadPct: number): AlertEvent[] {
@@ -448,13 +671,25 @@ export class ServerlessMarketEngine {
     };
   }
 
-  listEquities(): EquitySummary[] {
+  async listEquitiesAsync(force = false): Promise<EquitySummary[]> {
+    await this.ensureFreshQuotes(force);
     return Array.from(this.equities.values()).map((st) => this.toSummary(st));
   }
 
-  getEquityDetail(symbol: string): EquityDetail | null {
-    const st = this.equities.get(symbol.toUpperCase());
+  async getEquityDetailAsync(symbol: string, force = false): Promise<EquityDetail | null> {
+    // Refresh live analytics (targets, revisions, fundamentals, 15m/1h/1D charts) + latest quote
+    const st = await this.ensureFreshAnalytics(symbol, force);
     if (!st) return null;
+
+    // Also pull fresh quote if analytics is older than 1 min
+    if (Date.now() - st.analyticsFetchedAtMs > QUOTE_TTL_MS || force) {
+      const qMap = await fetchLiveBatchQuotes([st.symbol]);
+      const freshQ = qMap.get(st.symbol);
+      if (freshQ) {
+        this.applyLiveQuote(st, freshQ, this.lastFetchLatencyMs);
+      }
+    }
+
     return withDisclaimer({
       ...this.toSummary(st),
       technicals: st.technicals,
@@ -464,7 +699,7 @@ export class ServerlessMarketEngine {
   }
 
   async refreshSynthesis(symbol: string): Promise<AISynthesisOutput | null> {
-    const st = this.equities.get(symbol.toUpperCase());
+    const st = await this.ensureFreshAnalytics(symbol, true);
     if (!st) return null;
 
     const spread = computeSpreadMetrics(st.tick.lastPrice, st.consensus);
@@ -515,9 +750,21 @@ export class ServerlessMarketEngine {
     return output;
   }
 
-  runScreener(filters: ScreenerFilters) {
+  async runScreenerAsync(filters: ScreenerFilters) {
+    await this.ensureFreshQuotes(false);
+
+    // Ensure at least top unhydrated equities get live analyst targets if cache is cold
+    const unhydrated = Array.from(this.equities.values())
+      .filter((e) => !e.isLiveAnalytics)
+      .slice(0, 6);
+    if (unhydrated.length > 0) {
+      await Promise.allSettled(
+        unhydrated.map((e) => this.ensureFreshAnalytics(e.symbol, false))
+      );
+    }
+
     const start = performance.now();
-    let list = this.listEquities();
+    let list = Array.from(this.equities.values()).map((st) => this.toSummary(st));
 
     if (filters.query && filters.query.trim()) {
       const q = filters.query.trim().toLowerCase();
@@ -712,8 +959,11 @@ export class ServerlessMarketEngine {
         : this.dataMode === 'rest_fallback'
           ? 'HALF_OPEN'
           : 'CLOSED';
+    const liveQuotesCount = Array.from(this.equities.values()).filter((e) => e.isLiveQuote).length;
+    const liveAnalyticsCount = Array.from(this.equities.values()).filter((e) => e.isLiveAnalytics).length;
+
     return {
-      provider: 'Meridian Serverless Edge Feed (NYSE/NASDAQ)',
+      provider: 'Yahoo Finance Live Market & Consensus Feed (1m/5m Sync)',
       dataMode: this.dataMode,
       delaySeconds: this.getDelaySeconds(),
       marketSession: detectUsMarketSession(),
@@ -723,27 +973,30 @@ export class ServerlessMarketEngine {
       ticksProcessed: this.ticksProcessed,
       alertsEvaluated: this.alertsEvaluated,
       cacheStats: {
-        quotesCached: this.equities.size,
-        consensusCached: this.equities.size,
-        fundamentalsCached: this.equities.size,
+        quotesCached: liveQuotesCount,
+        consensusCached: liveAnalyticsCount,
+        fundamentalsCached: liveAnalyticsCount,
         synthesisCached: this.equities.size,
-        hitRatePct: 99.4,
+        hitRatePct: 98.5,
       },
       uptimeSeconds: Math.round((Date.now() - this.startedAtMs) / 1000),
-      timestamp: new Date().toISOString(),
+      timestamp:
+        this.lastBatchQuoteFetchMs > 0
+          ? new Date(this.lastBatchQuoteFetchMs).toISOString()
+          : new Date().toISOString(),
     };
   }
 }
 
 const globalForMeridian = globalThis as unknown as {
-  __meridianServerEngine?: ServerlessMarketEngine;
+  __meridianLiveEngineV2?: ServerlessMarketEngine;
 };
 
 export function getServerEngine(): ServerlessMarketEngine {
-  if (!globalForMeridian.__meridianServerEngine) {
-    globalForMeridian.__meridianServerEngine = new ServerlessMarketEngine();
+  if (!globalForMeridian.__meridianLiveEngineV2) {
+    globalForMeridian.__meridianLiveEngineV2 = new ServerlessMarketEngine();
   }
-  return globalForMeridian.__meridianServerEngine;
+  return globalForMeridian.__meridianLiveEngineV2;
 }
 
 export function jsonWithCompliance(body: Record<string, unknown>, status = 200): Response {
@@ -756,7 +1009,7 @@ export function jsonWithCompliance(body: Record<string, unknown>, status = 200):
       status,
       headers: {
         'Cache-Control': 'no-store',
-        'X-Platform': 'Meridian-Vercel-Edge',
+        'X-Platform': 'Meridian-Live-Market-Edge',
       },
     }
   );

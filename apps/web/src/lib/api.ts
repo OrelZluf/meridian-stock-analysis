@@ -38,22 +38,24 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getEquities: () =>
+  getEquities: (force = false) =>
     apiFetch<{
       equities: EquitySummary[];
       count: number;
       data_mode: DataMode;
       delay_seconds: number;
       _disclaimer: string;
-    }>('/api/equities'),
+    }>(force ? '/api/equities?refresh=1' : '/api/equities'),
 
-  getEquityDetail: (symbol: string) =>
+  getEquityDetail: (symbol: string, force = false) =>
     apiFetch<{
       equity: EquityDetail;
       data_mode: DataMode;
       delay_seconds: number;
       _disclaimer: string;
-    }>(`/api/equities/${encodeURIComponent(symbol)}`),
+    }>(
+      `/api/equities/${encodeURIComponent(symbol)}${force ? '?refresh=1' : ''}`
+    ),
 
   refreshSynthesis: (symbol: string) =>
     apiFetch<{ synthesis: AISynthesisOutput; _disclaimer: string }>(

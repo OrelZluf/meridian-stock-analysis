@@ -27,6 +27,8 @@ export function SpreadGauge({ symbol, consensus, spread }: SpreadGaugeProps) {
     Math.min(96, ((consensus.targetMean - consensus.targetLow) / rangeSpan) * 100)
   );
   const pricePosPct = Math.max(2, Math.min(98, spread.positionInRangePct));
+  const priceTagLeftPct = Math.max(16, Math.min(84, pricePosPct));
+  const meanLabelLeftPct = Math.max(16, Math.min(84, meanPosPct));
 
   const zoneMeta =
     spread.zone === 'upside'
@@ -105,7 +107,7 @@ export function SpreadGauge({ symbol, consensus, spread }: SpreadGaugeProps) {
             <div className="gauge-track">
               <div
                 className="gauge-mean-label mono"
-                style={{ left: `${meanPosPct}%` }}
+                style={{ left: `${meanLabelLeftPct}%` }}
               >
                 {t('meanWord')} {formatPrice(consensus.targetMean)}
               </div>
@@ -126,7 +128,7 @@ export function SpreadGauge({ symbol, consensus, spread }: SpreadGaugeProps) {
               />
               <div
                 className={`gauge-price-tag mono ${zoneMeta.pill}`}
-                style={{ left: `${pricePosPct}%` }}
+                style={{ left: `${priceTagLeftPct}%` }}
               >
                 {t('spotWord')} {formatPrice(spread.currentPrice)}
               </div>

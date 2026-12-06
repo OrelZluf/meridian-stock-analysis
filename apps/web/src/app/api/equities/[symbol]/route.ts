@@ -3,12 +3,14 @@ import { getServerEngine, jsonWithCompliance } from '@/lib/serverEngine';
 export const dynamic = 'force-dynamic';
 
 export async function GET(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ symbol: string }> }
 ) {
   const { symbol } = await context.params;
+  const url = new URL(req.url);
+  const force = url.searchParams.get('refresh') === '1';
   const engine = getServerEngine();
-  const detail = engine.getEquityDetail(symbol);
+  const detail = await engine.getEquityDetailAsync(symbol, force);
   if (!detail) {
     return jsonWithCompliance({ error: `Equity symbol ${symbol} not found.` }, 404);
   }

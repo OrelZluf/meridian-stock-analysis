@@ -2,9 +2,11 @@ import { getServerEngine, jsonWithCompliance } from '@/lib/serverEngine';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: Request) {
+  const url = new URL(req.url);
+  const force = url.searchParams.get('refresh') === '1';
   const engine = getServerEngine();
-  const items = engine.listEquities();
+  const items = await engine.listEquitiesAsync(force);
   const telemetry = engine.getTelemetry();
   return jsonWithCompliance({
     equities: items,

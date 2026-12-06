@@ -344,14 +344,7 @@ export default function WatchlistsPage() {
           <div className="panel-body">
             <form
               onSubmit={(e) => void handleCreateRule(e)}
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1.6fr 0.9fr',
-                gap: 10,
-                paddingBottom: 14,
-                marginBottom: 14,
-                borderBottom: '1px solid var(--border-subtle)',
-              }}
+              className="alert-form-grid"
             >
               <div className="field">
                 <label htmlFor="al-sym">{t('colSymbol')}</label>
