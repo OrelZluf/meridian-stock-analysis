@@ -5,7 +5,11 @@ export const dynamic = 'force-dynamic';
 
 export async function GET() {
   const engine = getServerEngine();
-  return jsonWithCompliance({ watchlists: engine.listWatchlists() });
+  const watchlists = await engine.listWatchlists();
+  return jsonWithCompliance({
+    watchlists,
+    storage: engine.getStorageInfo(),
+  });
 }
 
 export async function POST(req: Request) {
@@ -18,10 +22,16 @@ export async function POST(req: Request) {
     return jsonWithCompliance({ error: 'Watchlist name is required.' }, 400);
   }
   const engine = getServerEngine();
-  const created = engine.createWatchlist(
+  const created = await engine.createWatchlist(
     body.name,
     body.category ?? 'Custom',
     Array.isArray(body.symbols) ? body.symbols : []
   );
-  return jsonWithCompliance({ watchlist: created }, 201);
+  return jsonWithCompliance(
+    {
+      watchlist: created,
+      storage: engine.getStorageInfo(),
+    },
+    201
+  );
 }

@@ -17,7 +17,7 @@ import type {
   SystemTelemetry,
   Watchlist,
 } from '@meridian/core';
-import { api } from '@/lib/api';
+import { api, type WatchlistStorageInfo } from '@/lib/api';
 
 export type RefreshIntervalMin = 1 | 5;
 
@@ -28,6 +28,7 @@ interface LiveFeedContextValue {
   equitiesBySymbol: Record<string, EquitySummary>;
   flashMap: Record<string, 'up' | 'down' | null>;
   watchlists: Watchlist[];
+  watchlistStorage: WatchlistStorageInfo | null;
   alertRules: AlertRule[];
   alertEvents: AlertEvent[];
   unreadAlertCount: number;
@@ -56,6 +57,7 @@ export function LiveFeedProvider({ children }: { children: React.ReactNode }) {
   const [equitiesBySymbol, setEquitiesBySymbol] = useState<Record<string, EquitySummary>>({});
   const [flashMap, setFlashMap] = useState<Record<string, 'up' | 'down' | null>>({});
   const [watchlists, setWatchlists] = useState<Watchlist[]>([]);
+  const [watchlistStorage, setWatchlistStorage] = useState<WatchlistStorageInfo | null>(null);
   const [alertRules, setAlertRules] = useState<AlertRule[]>([]);
   const [alertEvents, setAlertEvents] = useState<AlertEvent[]>([]);
   const [toasts, setToasts] = useState<AlertEvent[]>([]);
@@ -133,6 +135,7 @@ export function LiveFeedProvider({ children }: { children: React.ReactNode }) {
 
         applyEquitiesUpdate(eqRes.equities);
         setWatchlists(wlRes.watchlists);
+        if (wlRes.storage) setWatchlistStorage(wlRes.storage);
         setAlertRules(alRes.rules);
         setAlertEvents(alRes.events);
         setTelemetry(sysRes.telemetry);
@@ -154,9 +157,11 @@ export function LiveFeedProvider({ children }: { children: React.ReactNode }) {
   }, [loadSnapshot]);
 
   const refreshWatchlists = useCallback(async () => {
-    const res = await api.getWatchlists();
+    const [res, eqRes] = await Promise.all([api.getWatchlists(), api.getEquities(false)]);
     setWatchlists(res.watchlists);
-  }, []);
+    if (res.storage) setWatchlistStorage(res.storage);
+    applyEquitiesUpdate(eqRes.equities);
+  }, [applyEquitiesUpdate]);
 
   const refreshAlerts = useCallback(async () => {
     const res = await api.getAlerts();
@@ -221,6 +226,7 @@ export function LiveFeedProvider({ children }: { children: React.ReactNode }) {
       equitiesBySymbol,
       flashMap,
       watchlists,
+      watchlistStorage,
       alertRules,
       alertEvents,
       unreadAlertCount,
@@ -247,6 +253,7 @@ export function LiveFeedProvider({ children }: { children: React.ReactNode }) {
       equitiesBySymbol,
       flashMap,
       watchlists,
+      watchlistStorage,
       alertRules,
       alertEvents,
       unreadAlertCount,

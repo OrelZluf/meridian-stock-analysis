@@ -14,11 +14,14 @@ export async function PATCH(
     symbols?: string[];
   };
   const engine = getServerEngine();
-  const updated = engine.updateWatchlist(id, patch);
+  const updated = await engine.updateWatchlist(id, patch);
   if (!updated) {
     return jsonWithCompliance({ error: 'Watchlist not found.' }, 404);
   }
-  return jsonWithCompliance({ watchlist: updated });
+  return jsonWithCompliance({
+    watchlist: updated,
+    storage: engine.getStorageInfo(),
+  });
 }
 
 export async function DELETE(
@@ -27,7 +30,7 @@ export async function DELETE(
 ) {
   const { id } = await context.params;
   const engine = getServerEngine();
-  const ok = engine.deleteWatchlist(id);
+  const ok = await engine.deleteWatchlist(id);
   if (!ok) {
     return jsonWithCompliance({ error: 'Watchlist not found.' }, 404);
   }

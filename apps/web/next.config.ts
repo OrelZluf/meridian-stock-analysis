@@ -2,6 +2,7 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   transpilePackages: ['@meridian/core'],
+  serverExternalPackages: ['pg'],
   async rewrites() {
     // Only proxy to an external backend gateway when explicitly configured.
     // On Vercel (default), Next.js serves the built-in App Router /api/* route handlers directly.

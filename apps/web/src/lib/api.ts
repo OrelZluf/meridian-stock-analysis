@@ -12,6 +12,12 @@ import type {
   Watchlist,
 } from '@meridian/core';
 
+export interface WatchlistStorageInfo {
+  backend: 'postgresql' | 'sqlite_local' | 'sqlite_ephemeral';
+  persistent: boolean;
+  label: string;
+}
+
 export function getWsUrl(): string {
   if (process.env.NEXT_PUBLIC_WS_URL) return process.env.NEXT_PUBLIC_WS_URL;
   if (typeof window !== 'undefined') {
@@ -76,14 +82,15 @@ export const api = {
       body: JSON.stringify(filters),
     }),
 
-  getWatchlists: () => apiFetch<{ watchlists: Watchlist[] }>('/api/watchlists'),
+  getWatchlists: () =>
+    apiFetch<{ watchlists: Watchlist[]; storage?: WatchlistStorageInfo }>('/api/watchlists'),
 
   createWatchlist: (payload: {
     name: string;
     category: Watchlist['category'];
     symbols: string[];
   }) =>
-    apiFetch<{ watchlist: Watchlist }>('/api/watchlists', {
+    apiFetch<{ watchlist: Watchlist; storage?: WatchlistStorageInfo }>('/api/watchlists', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -92,10 +99,13 @@ export const api = {
     id: string,
     patch: { name?: string; category?: Watchlist['category']; symbols?: string[] }
   ) =>
-    apiFetch<{ watchlist: Watchlist }>(`/api/watchlists/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    }),
+    apiFetch<{ watchlist: Watchlist; storage?: WatchlistStorageInfo }>(
+      `/api/watchlists/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }
+    ),
 
   deleteWatchlist: (id: string) =>
     apiFetch<{ deleted: boolean }>(`/api/watchlists/${encodeURIComponent(id)}`, {

@@ -2,8 +2,14 @@
 
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { BellPlus, BookmarkPlus, Check } from 'lucide-react';
-import { computeSpreadMetrics, type AlertRuleType, type EquityDetail, type Timeframe } from '@meridian/core';
+import { BellPlus, BookmarkPlus, Check, Database, Plus } from 'lucide-react';
+import {
+  computeSpreadMetrics,
+  type AlertRuleType,
+  type EquityDetail,
+  type Timeframe,
+  type Watchlist,
+} from '@meridian/core';
 import { api } from '@/lib/api';
 import { useLiveFeed } from '@/components/LiveFeedProvider';
 import { useLanguage } from '@/components/LanguageProvider';
@@ -37,6 +43,7 @@ function TerminalView() {
     setActiveSymbol,
     equitiesBySymbol,
     watchlists,
+    watchlistStorage,
     syncVersion,
     refreshWatchlists,
     refreshAlerts,
@@ -51,6 +58,11 @@ function TerminalView() {
   const [refreshingSynthesis, setRefreshingSynthesis] = useState(false);
 
   const [showWatchlistModal, setShowWatchlistModal] = useState(false);
+  const [quickWlName, setQuickWlName] = useState('');
+  const [quickWlCategory, setQuickWlCategory] = useState<Watchlist['category']>('Custom');
+  const [savingQuickWl, setSavingQuickWl] = useState(false);
+  const [wlFeedback, setWlFeedback] = useState<string | null>(null);
+
   const [showAlertModal, setShowAlertModal] = useState(false);
   const [alertRuleType, setAlertRuleType] = useState<AlertRuleType>('target_proximity_pct');
   const [alertThreshold, setAlertThreshold] = useState('10');
@@ -164,6 +176,25 @@ function TerminalView() {
       : [...wl.symbols, merged.symbol];
     await api.updateWatchlist(wlId, { symbols: nextSymbols });
     await refreshWatchlists();
+  };
+
+  const handleCreateQuickWatchlist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!merged || !quickWlName.trim() || savingQuickWl) return;
+    setSavingQuickWl(true);
+    try {
+      const res = await api.createWatchlist({
+        name: quickWlName.trim(),
+        category: quickWlCategory,
+        symbols: [merged.symbol],
+      });
+      setQuickWlName('');
+      await refreshWatchlists();
+      setWlFeedback(`${t('savedToDbToast')}: ${res.watchlist.name}`);
+      setTimeout(() => setWlFeedback(null), 3000);
+    } finally {
+      setSavingQuickWl(false);
+    }
   };
 
   const handleCreateQuickAlert = async (e: React.FormEvent) => {
@@ -331,27 +362,111 @@ function TerminalView() {
                 {t('close')}
               </button>
             </div>
-            <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {watchlists.map((wl) => {
-                const included = wl.symbols.includes(merged.symbol);
-                return (
-                  <button
-                    key={wl.id}
-                    type="button"
-                    className={`btn ${included ? 'btn-active' : ''}`}
-                    style={{ justifyContent: 'space-between', height: 38 }}
-                    onClick={() => void handleToggleInWatchlist(wl.id)}
-                  >
-                    <span>
-                      {wl.name}{' '}
-                      <span className="text-muted" style={{ fontSize: 11 }}>
-                        ({translateWatchlistCategory(wl.category, locale)})
+            <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <span
+                  className={`pill ${watchlistStorage?.persistent !== false ? 'pill-up' : 'pill-fair'}`}
+                  style={{ gap: 5 }}
+                >
+                  <Database size={11} />
+                  <span>
+                    {watchlistStorage?.backend === 'postgresql'
+                      ? t('dbBackendPostgres')
+                      : watchlistStorage?.backend === 'sqlite_ephemeral'
+                        ? t('dbBackendSqliteTmp')
+                        : t('dbBackendSqliteLocal')}
+                  </span>
+                </span>
+                {wlFeedback && <span className="pill pill-info">{wlFeedback}</span>}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {watchlists.map((wl) => {
+                  const included = wl.symbols.includes(merged.symbol);
+                  return (
+                    <button
+                      key={wl.id}
+                      type="button"
+                      className={`btn ${included ? 'btn-active' : ''}`}
+                      style={{ justifyContent: 'space-between', height: 38 }}
+                      onClick={() => void handleToggleInWatchlist(wl.id)}
+                    >
+                      <span>
+                        {wl.name}{' '}
+                        <span className="text-muted" style={{ fontSize: 11 }}>
+                          ({translateWatchlistCategory(wl.category, locale)})
+                        </span>
                       </span>
-                    </span>
-                    {included ? <Check size={14} /> : <span className="text-muted">{t('add')}</span>}
-                  </button>
-                );
-              })}
+                      {included ? <Check size={14} /> : <span className="text-muted">{t('add')}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <form
+                onSubmit={(e) => void handleCreateQuickWatchlist(e)}
+                style={{
+                  borderTop: '1px solid var(--border-subtle)',
+                  paddingTop: 12,
+                  marginTop: 4,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <span className="text-secondary" style={{ fontSize: 11.5, fontWeight: 600 }}>
+                  {t('createNewWatchlistHeading')} (<span className="mono">{merged.symbol}</span>)
+                </span>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <input
+                    id="modal-new-watchlist-name"
+                    type="text"
+                    value={quickWlName}
+                    onChange={(e) => setQuickWlName(e.target.value)}
+                    placeholder={t('newWatchlistPh')}
+                    style={{
+                      flex: 1,
+                      minWidth: 140,
+                      height: 32,
+                      padding: '0 8px',
+                      background: 'var(--bg-input)',
+                      border: '1px solid var(--border-subtle)',
+                      borderRadius: 'var(--radius-sm)',
+                      fontSize: 12,
+                    }}
+                  />
+                  <select
+                    value={quickWlCategory}
+                    onChange={(e) => setQuickWlCategory(e.target.value as Watchlist['category'])}
+                    style={{
+                      height: 32,
+                      padding: '0 6px',
+                      background: 'var(--bg-input)',
+                      border: '1px solid var(--border-subtle)',
+                      borderRadius: 'var(--radius-sm)',
+                      fontSize: 11.5,
+                    }}
+                  >
+                    {(['Core Holdings', 'Swing Setups', 'Sector Focus', 'Custom'] as const).map(
+                      (cat) => (
+                        <option key={cat} value={cat}>
+                          {translateWatchlistCategory(cat, locale)}
+                        </option>
+                      )
+                    )}
+                  </select>
+                </div>
+                <button
+                  id="modal-btn-save-watchlist"
+                  type="submit"
+                  className="btn btn-sm btn-primary"
+                  disabled={savingQuickWl || !quickWlName.trim()}
+                  style={{ alignSelf: 'flex-end' }}
+                >
+                  <Plus size={13} />
+                  <span>{savingQuickWl ? t('savingWatchlist') : t('createList')}</span>
+                </button>
+              </form>
             </div>
           </div>
         </div>

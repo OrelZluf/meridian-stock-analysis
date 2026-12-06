@@ -39,6 +39,7 @@ import {
   type LiveConsensusPatch,
   type LiveQuoteSnapshot,
 } from './liveMarketData';
+import { getWatchlistRepository, type StorageInfo } from './watchlistDb';
 
 interface InternalEquity {
   symbol: string;
@@ -96,7 +97,6 @@ function detectUsMarketSession(date = new Date()): MarketSession {
 
 export class ServerlessMarketEngine {
   private equities = new Map<string, InternalEquity>();
-  private watchlists: Watchlist[] = [];
   private alertRules: AlertRule[] = [];
   private alertEvents: AlertEvent[] = [];
   private audits: SynthesisAuditRecord[] = [];
@@ -219,76 +219,6 @@ export class ServerlessMarketEngine {
         });
       }
     }
-
-    this.watchlists = [
-      {
-        id: 'wl-core-ai',
-        name: 'Core AI & Cloud',
-        category: 'Core Holdings',
-        symbols: ['NVDA', 'MSFT', 'AMZN', 'GOOGL', 'AVGO', 'META'],
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: 'wl-value-spread',
-        name: 'Deep Target Discounts',
-        category: 'Swing Setups',
-        symbols: ['AMD', 'LLY', 'CRM', 'UNH', 'CRWD', 'XOM'],
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: 'wl-overextended',
-        name: 'Overbought / Stretch Watch',
-        category: 'Sector Focus',
-        symbols: ['TSLA', 'PLTR', 'COST', 'NFLX', 'AAPL'],
-        createdAt: now,
-        updatedAt: now,
-      },
-    ];
-
-    this.alertRules = [
-      {
-        id: 'rule-nvda-spread',
-        symbol: 'NVDA',
-        ruleType: 'spread_above_pct',
-        threshold: 25,
-        channels: ['websocket', 'push'],
-        enabled: true,
-        createdAt: now,
-        lastTriggeredAt: null,
-      },
-      {
-        id: 'rule-amd-prox',
-        symbol: 'AMD',
-        ruleType: 'spread_above_pct',
-        threshold: 30,
-        channels: ['websocket', 'email'],
-        enabled: true,
-        createdAt: now,
-        lastTriggeredAt: null,
-      },
-      {
-        id: 'rule-tsla-rsi',
-        symbol: 'TSLA',
-        ruleType: 'rsi_above',
-        threshold: 65,
-        channels: ['websocket', 'webhook'],
-        enabled: true,
-        createdAt: now,
-        lastTriggeredAt: null,
-      },
-      {
-        id: 'rule-msft-rev',
-        symbol: 'MSFT',
-        ruleType: 'analyst_revision',
-        threshold: 0,
-        channels: ['websocket', 'push', 'email'],
-        enabled: true,
-        createdAt: now,
-        lastTriggeredAt: null,
-      },
-    ];
   }
 
   private applyLiveQuote(st: InternalEquity, q: LiveQuoteSnapshot, latencyMs: number): AlertEvent[] {
@@ -499,6 +429,27 @@ export class ServerlessMarketEngine {
 
     this.inflightBatchPromise = (async () => {
       const t0 = Date.now();
+      const repo = getWatchlistRepository();
+      try {
+        const [dbRules, dbWatchlists] = await Promise.all([
+          repo.listAlertRules(),
+          repo.listWatchlists(),
+        ]);
+        this.alertRules = dbRules;
+
+        // Hydrate any custom symbols saved in user watchlists that aren't in the default 20
+        const customMissing = Array.from(
+          new Set(dbWatchlists.flatMap((w) => w.symbols))
+        ).filter((sym) => !this.equities.has(sym));
+        if (customMissing.length > 0) {
+          await Promise.allSettled(
+            customMissing.slice(0, 12).map((sym) => this.ensureFreshAnalytics(sym, false))
+          );
+        }
+      } catch (err) {
+        console.error('[Meridian] Watchlist/Alert DB sync warning:', err);
+      }
+
       const symbols = Array.from(this.equities.keys());
 
       const [liveQuotes, liveConsensus] = await Promise.all([
@@ -659,6 +610,9 @@ export class ServerlessMarketEngine {
         this.alertCooldowns.set(rule.id, nowMs);
         const nowIso = new Date(nowMs).toISOString();
         rule.lastTriggeredAt = nowIso;
+        void getWatchlistRepository()
+          .markRuleTriggered(rule.id, nowIso)
+          .catch(() => {});
         const evt: AlertEvent = {
           id: `evt-${crypto.randomUUID().slice(0, 8)}`,
           ruleId: rule.id,
@@ -879,91 +833,87 @@ export class ServerlessMarketEngine {
     };
   }
 
-  // Watchlists CRUD
-  listWatchlists(): Watchlist[] {
-    return this.watchlists;
+  getStorageInfo(): StorageInfo {
+    return getWatchlistRepository().getStorageInfo();
   }
 
-  createWatchlist(name: string, category: Watchlist['category'], symbols: string[]): Watchlist {
-    const now = new Date().toISOString();
-    const wl: Watchlist = {
-      id: `wl-${crypto.randomUUID().slice(0, 8)}`,
-      name: name.trim(),
-      category,
-      symbols: Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))),
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.watchlists.push(wl);
-    return wl;
+  private async hydrateMissingSymbols(symbols: string[]): Promise<void> {
+    const missing = Array.from(
+      new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))
+    ).filter((sym) => !this.equities.has(sym));
+    if (missing.length > 0) {
+      await Promise.allSettled(
+        missing.slice(0, 10).map((sym) => this.ensureFreshAnalytics(sym, false))
+      );
+    }
   }
 
-  updateWatchlist(
+  // Watchlists CRUD (Persisted to PostgreSQL or SQLite DB)
+  async listWatchlists(): Promise<Watchlist[]> {
+    return getWatchlistRepository().listWatchlists();
+  }
+
+  async createWatchlist(
+    name: string,
+    category: Watchlist['category'],
+    symbols: string[]
+  ): Promise<Watchlist> {
+    const created = await getWatchlistRepository().createWatchlist(name, category, symbols);
+    await this.hydrateMissingSymbols(created.symbols);
+    return created;
+  }
+
+  async updateWatchlist(
     id: string,
     patch: { name?: string; category?: Watchlist['category']; symbols?: string[] }
-  ): Watchlist | null {
-    const idx = this.watchlists.findIndex((w) => w.id === id);
-    if (idx === -1) return null;
-    const prev = this.watchlists[idx];
-    const next: Watchlist = {
-      ...prev,
-      name: patch.name?.trim() || prev.name,
-      category: patch.category || prev.category,
-      symbols: patch.symbols
-        ? Array.from(new Set(patch.symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)))
-        : prev.symbols,
-      updatedAt: new Date().toISOString(),
-    };
-    this.watchlists[idx] = next;
-    return next;
+  ): Promise<Watchlist | null> {
+    const updated = await getWatchlistRepository().updateWatchlist(id, patch);
+    if (updated?.symbols.length) {
+      await this.hydrateMissingSymbols(updated.symbols);
+    }
+    return updated;
   }
 
-  deleteWatchlist(id: string): boolean {
-    const prevLen = this.watchlists.length;
-    this.watchlists = this.watchlists.filter((w) => w.id !== id);
-    return this.watchlists.length < prevLen;
+  async deleteWatchlist(id: string): Promise<boolean> {
+    return getWatchlistRepository().deleteWatchlist(id);
   }
 
-  // Alerts CRUD
-  listAlertRules(): AlertRule[] {
-    return this.alertRules;
+  // Alerts CRUD (Persisted to PostgreSQL or SQLite DB)
+  async listAlertRules(): Promise<AlertRule[]> {
+    const rules = await getWatchlistRepository().listAlertRules();
+    this.alertRules = rules;
+    return rules;
   }
 
   listAlertEvents(): AlertEvent[] {
     return this.alertEvents;
   }
 
-  createAlertRule(input: {
+  async createAlertRule(input: {
     symbol: string;
     ruleType: AlertRuleType;
     threshold: number;
     channels: AlertRule['channels'];
-  }): AlertRule {
-    const rule: AlertRule = {
-      id: `rule-${crypto.randomUUID().slice(0, 8)}`,
-      symbol: input.symbol.trim().toUpperCase(),
-      ruleType: input.ruleType,
-      threshold: Number(input.threshold ?? 0),
-      channels: input.channels.length ? input.channels : ['websocket'],
-      enabled: true,
-      createdAt: new Date().toISOString(),
-      lastTriggeredAt: null,
-    };
-    this.alertRules.unshift(rule);
+  }): Promise<AlertRule> {
+    const rule = await getWatchlistRepository().createAlertRule(input);
+    this.alertRules = await getWatchlistRepository().listAlertRules();
     return rule;
   }
 
-  toggleAlertRule(id: string, enabled: boolean): AlertRule | null {
-    const rule = this.alertRules.find((r) => r.id === id);
-    if (!rule) return null;
-    rule.enabled = enabled;
-    return rule;
+  async toggleAlertRule(id: string, enabled: boolean): Promise<AlertRule | null> {
+    const updated = await getWatchlistRepository().toggleAlertRule(id, enabled);
+    if (updated) {
+      this.alertRules = await getWatchlistRepository().listAlertRules();
+    }
+    return updated;
   }
 
-  deleteAlertRule(id: string): boolean {
-    const prevLen = this.alertRules.length;
-    this.alertRules = this.alertRules.filter((r) => r.id !== id);
-    return this.alertRules.length < prevLen;
+  async deleteAlertRule(id: string): Promise<boolean> {
+    const ok = await getWatchlistRepository().deleteAlertRule(id);
+    if (ok) {
+      this.alertRules = await getWatchlistRepository().listAlertRules();
+    }
+    return ok;
   }
 
   markAllAlertsRead(): void {

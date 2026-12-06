@@ -5,9 +5,11 @@ export const dynamic = 'force-dynamic';
 
 export async function GET() {
   const engine = getServerEngine();
+  const rules = await engine.listAlertRules();
   return jsonWithCompliance({
-    rules: engine.listAlertRules(),
+    rules,
     events: engine.listAlertEvents(),
+    storage: engine.getStorageInfo(),
   });
 }
 
@@ -22,7 +24,7 @@ export async function POST(req: Request) {
     return jsonWithCompliance({ error: 'symbol and ruleType are required.' }, 400);
   }
   const engine = getServerEngine();
-  const rule = engine.createAlertRule({
+  const rule = await engine.createAlertRule({
     symbol: body.symbol,
     ruleType: body.ruleType,
     threshold: Number(body.threshold ?? 0),

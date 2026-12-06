@@ -9,7 +9,7 @@ export async function PATCH(
   const { id } = await context.params;
   const body = (await req.json().catch(() => ({}))) as { enabled?: boolean };
   const engine = getServerEngine();
-  const updated = engine.toggleAlertRule(id, Boolean(body.enabled));
+  const updated = await engine.toggleAlertRule(id, Boolean(body.enabled));
   if (!updated) {
     return jsonWithCompliance({ error: 'Alert rule not found.' }, 404);
   }
@@ -22,7 +22,7 @@ export async function DELETE(
 ) {
   const { id } = await context.params;
   const engine = getServerEngine();
-  const ok = engine.deleteAlertRule(id);
+  const ok = await engine.deleteAlertRule(id);
   if (!ok) {
     return jsonWithCompliance({ error: 'Alert rule not found.' }, 404);
   }

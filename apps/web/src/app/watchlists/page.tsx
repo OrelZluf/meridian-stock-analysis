@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Bell, CheckCheck, Plus, Trash2 } from 'lucide-react';
+import { Bell, CheckCheck, Database, Plus, Trash2 } from 'lucide-react';
 import type { AlertRule, AlertRuleType, Watchlist } from '@meridian/core';
 import { api } from '@/lib/api';
 import { useLiveFeed } from '@/components/LiveFeedProvider';
@@ -24,12 +24,24 @@ const ALERT_TYPES: AlertRuleType[] = [
   'analyst_revision',
 ];
 
+function parseSymbolInput(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(/[\s,;]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter((s) => /^[A-Z0-9.-]{1,10}$/.test(s))
+    )
+  );
+}
+
 export default function WatchlistsPage() {
   const { locale, t } = useLanguage();
   const {
     equities,
     equitiesBySymbol,
     watchlists,
+    watchlistStorage,
     alertRules,
     alertEvents,
     refreshWatchlists,
@@ -39,9 +51,13 @@ export default function WatchlistsPage() {
 
   const [selectedWlId, setSelectedWlId] = useState<string>('');
   const [newWlName, setNewWlName] = useState('');
+  const [newWlSymbols, setNewWlSymbols] = useState('');
   const [newWlCategory, setNewWlCategory] =
     useState<Watchlist['category']>('Swing Setups');
+  const [savingWl, setSavingWl] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [addTicker, setAddTicker] = useState('NVDA');
+  const [customTicker, setCustomTicker] = useState('');
 
   const [ruleSymbol, setRuleSymbol] = useState('NVDA');
   const [ruleType, setRuleType] = useState<AlertRuleType>('spread_above_pct');
@@ -53,26 +69,59 @@ export default function WatchlistsPage() {
     [watchlists, selectedWlId]
   );
 
+  const storageBadgeText = useMemo(() => {
+    if (!watchlistStorage) return t('dbBackendSqliteLocal');
+    if (watchlistStorage.backend === 'postgresql') return t('dbBackendPostgres');
+    if (watchlistStorage.backend === 'sqlite_local') return t('dbBackendSqliteLocal');
+    return t('dbBackendSqliteTmp');
+  }, [watchlistStorage, t]);
+
+  const flashSaved = (name: string) => {
+    setSaveFeedback(`${t('savedToDbToast')}: ${name}`);
+    setTimeout(() => setSaveFeedback(null), 3500);
+  };
+
   const handleCreateWatchlist = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newWlName.trim()) return;
-    const res = await api.createWatchlist({
-      name: newWlName,
-      category: newWlCategory,
-      symbols: ['NVDA', 'MSFT'],
-    });
-    setNewWlName('');
-    await refreshWatchlists();
-    setSelectedWlId(res.watchlist.id);
+    if (!newWlName.trim() || savingWl) return;
+    setSavingWl(true);
+    try {
+      const parsed = parseSymbolInput(newWlSymbols);
+      const res = await api.createWatchlist({
+        name: newWlName.trim(),
+        category: newWlCategory,
+        symbols: parsed.length > 0 ? parsed : ['NVDA', 'MSFT'],
+      });
+      const createdName = res.watchlist.name;
+      setNewWlName('');
+      setNewWlSymbols('');
+      await refreshWatchlists();
+      setSelectedWlId(res.watchlist.id);
+      flashSaved(createdName);
+    } finally {
+      setSavingWl(false);
+    }
   };
 
   const handleAddSymbol = async () => {
-    if (!activeWl || !addTicker) return;
-    if (activeWl.symbols.includes(addTicker)) return;
-    await api.updateWatchlist(activeWl.id, {
-      symbols: [...activeWl.symbols, addTicker],
-    });
-    await refreshWatchlists();
+    if (!activeWl) return;
+    const manual = parseSymbolInput(customTicker)[0];
+    const target = manual || addTicker;
+    if (!target || activeWl.symbols.includes(target)) {
+      setCustomTicker('');
+      return;
+    }
+    setSavingWl(true);
+    try {
+      await api.updateWatchlist(activeWl.id, {
+        symbols: [...activeWl.symbols, target],
+      });
+      setCustomTicker('');
+      await refreshWatchlists();
+      flashSaved(`${activeWl.name} (+${target})`);
+    } finally {
+      setSavingWl(false);
+    }
   };
 
   const handleRemoveSymbol = async (sym: string) => {
@@ -108,18 +157,46 @@ export default function WatchlistsPage() {
 
   return (
     <div className="page-container">
-      <div>
-        <h1 style={{ fontSize: 20, fontWeight: 700, letterSpacing: '-0.02em' }}>
-          {t('watchlistsTitle')}
-        </h1>
-        <p className="text-secondary" style={{ fontSize: 12 }}>
-          {t('watchlistsSub')}
-        </p>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          gap: 12,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div>
+          <h1 style={{ fontSize: 20, fontWeight: 700, letterSpacing: '-0.02em' }}>
+            {t('watchlistsTitle')}
+          </h1>
+          <p className="text-secondary" style={{ fontSize: 12 }}>
+            {t('watchlistsSub')}
+          </p>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span
+            id="watchlist-db-badge"
+            className={`pill ${watchlistStorage?.persistent !== false ? 'pill-up' : 'pill-fair'}`}
+            style={{ gap: 5 }}
+          >
+            <Database size={12} />
+            <span>
+              {t('dbStorageLabel')}: {storageBadgeText}
+            </span>
+          </span>
+          {saveFeedback && (
+            <span id="watchlist-save-feedback" className="pill pill-info">
+              {saveFeedback}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Multi-Watchlist Architecture */}
       <section className="panel" aria-label={t('watchlistsTitle')}>
-        <div className="panel-header">
+        <div className="panel-header" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div className="chip-row">
             {watchlists.map((wl) => (
               <button
@@ -139,6 +216,7 @@ export default function WatchlistsPage() {
             style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}
           >
             <input
+              id="new-watchlist-name"
               type="text"
               value={newWlName}
               onChange={(e) => setNewWlName(e.target.value)}
@@ -150,9 +228,27 @@ export default function WatchlistsPage() {
                 border: '1px solid var(--border-subtle)',
                 borderRadius: 'var(--radius-sm)',
                 fontSize: 12,
+                minWidth: 145,
+              }}
+            />
+            <input
+              id="new-watchlist-symbols"
+              type="text"
+              value={newWlSymbols}
+              onChange={(e) => setNewWlSymbols(e.target.value)}
+              placeholder={t('watchlistSymbolsPh')}
+              style={{
+                height: 28,
+                padding: '0 8px',
+                background: 'var(--bg-input)',
+                border: '1px solid var(--border-subtle)',
+                borderRadius: 'var(--radius-sm)',
+                fontSize: 12,
+                minWidth: 175,
               }}
             />
             <select
+              id="new-watchlist-category"
               value={newWlCategory}
               onChange={(e) => setNewWlCategory(e.target.value as Watchlist['category'])}
               style={{
@@ -172,9 +268,14 @@ export default function WatchlistsPage() {
                 )
               )}
             </select>
-            <button type="submit" className="btn btn-sm btn-primary">
+            <button
+              id="btn-save-watchlist"
+              type="submit"
+              className="btn btn-sm btn-primary"
+              disabled={savingWl || !newWlName.trim()}
+            >
               <Plus size={13} />
-              <span>{t('createList')}</span>
+              <span>{savingWl ? t('savingWatchlist') : t('createList')}</span>
             </button>
           </form>
         </div>
@@ -187,19 +288,20 @@ export default function WatchlistsPage() {
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: 10,
+                flexWrap: 'wrap',
                 padding: '10px 16px',
                 borderBottom: '1px solid var(--border-subtle)',
                 background: '#0b1017',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <strong style={{ fontSize: 13 }}>{activeWl.name}</strong>
                 <span className="pill pill-neutral">
                   {translateWatchlistCategory(activeWl.category, locale)}
                 </span>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <select
                   aria-label={t('addSymbol')}
                   value={addTicker}
@@ -211,6 +313,7 @@ export default function WatchlistsPage() {
                     border: '1px solid var(--border-subtle)',
                     borderRadius: 'var(--radius-sm)',
                     fontSize: 12,
+                    maxWidth: 200,
                   }}
                 >
                   {equities.map((eq) => (
@@ -219,9 +322,31 @@ export default function WatchlistsPage() {
                     </option>
                   ))}
                 </select>
+                <input
+                  type="text"
+                  value={customTicker}
+                  onChange={(e) => setCustomTicker(e.target.value.toUpperCase())}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleAddSymbol();
+                    }
+                  }}
+                  placeholder={t('addCustomTickerPh')}
+                  style={{
+                    height: 28,
+                    padding: '0 8px',
+                    background: 'var(--bg-input)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 'var(--radius-sm)',
+                    fontSize: 12,
+                    width: 150,
+                  }}
+                />
                 <button
                   type="button"
                   className="btn btn-sm"
+                  disabled={savingWl}
                   onClick={() => void handleAddSymbol()}
                 >
                   <Plus size={12} /> {t('addSymbol')}
@@ -256,7 +381,35 @@ export default function WatchlistsPage() {
                 <tbody>
                   {activeWl.symbols.map((sym) => {
                     const eq = equitiesBySymbol[sym];
-                    if (!eq) return null;
+                    if (!eq) {
+                      return (
+                        <tr
+                          key={sym}
+                          className="clickable"
+                          onClick={() =>
+                            window.location.assign(`/?symbol=${encodeURIComponent(sym)}`)
+                          }
+                        >
+                          <td>
+                            <span className="mono" style={{ fontWeight: 700 }}>
+                              {sym}
+                            </span>
+                          </td>
+                          <td colSpan={7} className="text-muted" style={{ fontSize: 12 }}>
+                            {t('loadingTickerData')}
+                          </td>
+                          <td className="td-num" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost text-muted"
+                              onClick={() => void handleRemoveSymbol(sym)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    }
                     const spreadClass =
                       eq.spread.zone === 'upside'
                         ? 'text-up'

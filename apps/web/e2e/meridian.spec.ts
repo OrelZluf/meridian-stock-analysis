@@ -156,18 +156,29 @@ test.describe('Meridian Stock Analysis Platform — Live Data, ENG/HEB & Mobile 
       .toBe(initialRows);
   });
 
-  test('6. Watchlists & Smart Alerts CRUD work end-to-end', async ({ page, request }) => {
+  test('6. Watchlists & Smart Alerts CRUD persist to DB across reload', async ({ page, request }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/watchlists');
 
     await expect(page.getByRole('heading', { name: /Custom Watchlists/i })).toBeVisible();
+    await expect(page.locator('#watchlist-db-badge')).toBeVisible();
+    await expect(page.locator('#watchlist-db-badge')).toContainText(/SQLite|PostgreSQL/i);
 
-    // Create a temporary watchlist
+    // Create & save a new watchlist with custom symbols
     const uniqueSuffix = String(Date.now()).slice(-4);
     const wlName = `PW List ${uniqueSuffix}`;
-    await page.getByPlaceholder('New watchlist name...').fill(wlName);
-    await page.getByRole('button', { name: /Create List/i }).click();
+    await page.fill('#new-watchlist-name', wlName);
+    await page.fill('#new-watchlist-symbols', 'NVDA, AAPL');
+    await page.click('#btn-save-watchlist');
+
+    await expect(page.locator('#watchlist-save-feedback')).toContainText(/Saved to database/i);
     await expect(page.getByRole('button', { name: new RegExp(wlName) })).toBeVisible();
+
+    // Verify DB persistence across a full page reload
+    await page.reload();
+    await expect(page.getByRole('button', { name: new RegExp(wlName) })).toBeVisible();
+    await page.getByRole('button', { name: new RegExp(wlName) }).click();
+    await expect(page.locator('tbody tr')).toHaveCount(2);
 
     // Create a smart alert rule with a unique threshold
     const uniqueThresh = String(7000 + (Date.now() % 2000));
