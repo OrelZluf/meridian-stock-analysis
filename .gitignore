@@ -8,3 +8,5 @@ data/
 *.sqlite-journal
 *.log
 .DS_Store
+test-results/
+playwright-report/

@@ -4,6 +4,12 @@ import {
   calculateSpreadPct,
   classifySpreadZone,
   computeSpreadMetrics,
+  computeSMA,
+  computeEMA,
+  computeRSI,
+  computeMACD,
+  computeBollingerBands,
+  computePivotLevels,
   computeTechnicalSnapshot,
   computeSynthesisHash,
   buildDeterministicSynthesis,
@@ -13,28 +19,77 @@ import {
   generateHistoricalCandles,
 } from './index.js';
 
-test('Spread (%) formula computes exact upside and overvalued spreads', () => {
+test('Spread (%) formula computes exact upside, fair value, overvalued, and edge cases', () => {
   assert.equal(calculateSpreadPct(150, 125.5), 19.52);
   assert.equal(calculateSpreadPct(100, 125), -20);
+  assert.equal(calculateSpreadPct(100, 0), 0);
+  assert.equal(calculateSpreadPct(100, -5), 0);
+
   assert.equal(classifySpreadZone(19.52), 'upside');
+  assert.equal(classifySpreadZone(5), 'upside');
   assert.equal(classifySpreadZone(1.2), 'fair_value');
+  assert.equal(classifySpreadZone(-4.99), 'fair_value');
+  assert.equal(classifySpreadZone(-5), 'overvalued');
   assert.equal(classifySpreadZone(-12.5), 'overvalued');
+
+  const nvda = SEED_EQUITIES[0];
+  const spread = computeSpreadMetrics(nvda.basePrice, nvda.consensus);
+  assert.equal(spread.meanSpreadPct, calculateSpreadPct(nvda.consensus.targetMean, nvda.basePrice));
+  assert.equal(spread.highSpreadPct, calculateSpreadPct(nvda.consensus.targetHigh, nvda.basePrice));
+  assert.equal(spread.lowSpreadPct, calculateSpreadPct(nvda.consensus.targetLow, nvda.basePrice));
+  assert.ok(spread.positionInRangePct >= -15 && spread.positionInRangePct <= 115);
 });
 
-test('Technical indicator engine computes RSI, MACD, MAs, Bollinger Bands, and Pivots', () => {
+test('Moving averages (SMA/EMA) and Wilder RSI(14) follow mathematical invariants', () => {
+  const flat = Array.from({ length: 30 }, () => 100);
+  const sma10 = computeSMA(flat, 10);
+  assert.equal(sma10[8], null);
+  assert.equal(sma10[9], 100);
+  assert.equal(sma10[29], 100);
+
+  const ema9 = computeEMA(flat, 9);
+  assert.equal(ema9[7], null);
+  assert.equal(ema9[8], 100);
+  assert.equal(ema9[29], 100);
+
+  const rising = Array.from({ length: 40 }, (_, i) => 100 + i * 2);
+  const rsiRising = computeRSI(rising, 14);
+  assert.equal(rsiRising[13], null);
+  assert.equal(rsiRising[39], 100);
+
+  const falling = Array.from({ length: 40 }, (_, i) => 200 - i * 2);
+  const rsiFalling = computeRSI(falling, 14);
+  assert.equal(rsiFalling[39], 0);
+});
+
+test('MACD(12,26,9), Bollinger Bands(20,2), and 30d Classical/Fibonacci Pivots compute cleanly', () => {
   const nvda = SEED_EQUITIES[0];
   const bars = generateHistoricalCandles(nvda, '1D', 120);
-  const { snapshot, series } = computeTechnicalSnapshot(bars, '1D', 1.35);
+  const closes = bars.map((b) => b.close);
 
+  const macd = computeMACD(closes, 12, 26, 9);
+  assert.equal(macd.line.length, 120);
+  assert.ok(typeof macd.line[119] === 'number');
+  assert.ok(typeof macd.signal[119] === 'number');
+  assert.ok(typeof macd.histogram[119] === 'number');
+
+  const bb = computeBollingerBands(closes, 20, 2);
+  assert.ok((bb.upper[119] ?? 0) >= (bb.middle[119] ?? 0));
+  assert.ok((bb.middle[119] ?? 0) >= (bb.lower[119] ?? 0));
+
+  const pivots = computePivotLevels(bars, 30);
+  assert.ok(pivots.r2 >= pivots.r1 && pivots.r1 >= pivots.pivot);
+  assert.ok(pivots.pivot >= pivots.s1 && pivots.s1 >= pivots.s2);
+  assert.ok(pivots.nearestResistance >= pivots.nearestSupport);
+
+  const { snapshot, series } = computeTechnicalSnapshot(bars, '1D', 1.85);
   assert.equal(series.length, 120);
   assert.ok(snapshot.rsi14 >= 0 && snapshot.rsi14 <= 100);
-  assert.ok(snapshot.bollingerBands.upper >= snapshot.bollingerBands.middle);
-  assert.ok(snapshot.bollingerBands.middle >= snapshot.bollingerBands.lower);
-  assert.ok(snapshot.pivots.nearestResistance >= snapshot.pivots.nearestSupport);
-  assert.equal(snapshot.rvol, 1.35);
+  assert.equal(snapshot.rvol, 1.85);
+  assert.equal(snapshot.volumeAnomaly, 'High Institutional Activity');
 });
 
-test('AI synthesis generates deterministic SHA-256 fingerprint and enforces compliance guardrails', () => {
+test('AI synthesis generates deterministic SHA-256 fingerprint, changes on input delta, and enforces compliance guardrails', () => {
   const nvda = SEED_EQUITIES[0];
   const bars = generateHistoricalCandles(nvda, '1D', 120);
   const { snapshot } = computeTechnicalSnapshot(bars, '1D');
@@ -55,14 +110,43 @@ test('AI synthesis generates deterministic SHA-256 fingerprint and enforces comp
   assert.equal(hash1.length, 64);
   assert.equal(hash1, hash2);
 
+  const modifiedHash = computeSynthesisHash({
+    ...input,
+    consensus: { ...nvda.consensus, targetMean: nvda.consensus.targetMean + 10 },
+  });
+  assert.notEqual(hash1, modifiedHash);
+
   const synthesis = buildDeterministicSynthesis(input);
   assert.equal(synthesis.guardrailsPassed, true);
   assert.equal(synthesis.hash, hash1);
+  assert.ok(synthesis.technicalSummary.includes('NVDA'));
+  assert.ok(synthesis.fundamentalSummary.length > 40);
 
-  const badCheck = evaluateComplianceGuardrails('You should buy now for guaranteed profit!');
+  const badCheck = evaluateComplianceGuardrails(
+    'You should buy now for guaranteed profit and sell short everything else!'
+  );
   assert.equal(badCheck.passed, false);
-  assert.ok(badCheck.violations.length >= 2);
+  assert.ok(badCheck.violations.length >= 3);
+
+  const cleanCheck = evaluateComplianceGuardrails(synthesis.combinedTakeaway);
+  assert.equal(cleanCheck.passed, true);
 
   const wrapped = withDisclaimer({ symbol: 'NVDA' });
   assert.ok(wrapped._disclaimer.includes('Informational purposes only'));
+});
+
+test('Seed universe has 20 unique equities with valid multi-timeframe OHLCV generation', () => {
+  assert.equal(SEED_EQUITIES.length, 20);
+  const symbols = new Set(SEED_EQUITIES.map((e) => e.symbol));
+  assert.equal(symbols.size, 20);
+
+  for (const tf of ['15m', '1h', '1D'] as const) {
+    const bars = generateHistoricalCandles(SEED_EQUITIES[0], tf, 80);
+    assert.equal(bars.length, 80);
+    for (const b of bars) {
+      assert.ok(b.high >= Math.max(b.open, b.close));
+      assert.ok(b.low <= Math.min(b.open, b.close));
+      assert.ok(b.volume >= 0);
+    }
+  }
 });

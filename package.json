@@ -13,7 +13,8 @@
     "dev:api": "npm run dev --workspace=@meridian/api",
     "dev:web": "npm run dev --workspace=@meridian/web",
     "build": "npm run build --workspace=@meridian/core && npm run build --workspace=@meridian/api && npm run build --workspace=@meridian/web",
-    "test": "npm run test --workspace=@meridian/core",
+    "test": "npm run build --workspace=@meridian/core && npm run test --workspace=@meridian/core",
+    "test:e2e": "npm run test:e2e --workspace=@meridian/web",
     "docker:up": "docker compose up -d",
     "docker:down": "docker compose down"
   },
