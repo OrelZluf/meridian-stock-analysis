@@ -1,5 +1,7 @@
 import type { Watchlist } from '@meridian/core';
+import { getSessionFromRequest } from '@/lib/auth';
 import { getServerEngine, jsonWithCompliance } from '@/lib/serverEngine';
+import { getUserPortfolioRepository } from '@/lib/userPortfolioDb';
 import {
   buildWatchlistsCookieHeader,
   clearWatchlistsCookieHeader,
@@ -62,6 +64,13 @@ export async function POST(req: Request) {
     body.category ?? 'Custom',
     Array.isArray(body.symbols) ? body.symbols : []
   );
+
+  const session = getSessionFromRequest(req);
+  if (session) {
+    void getUserPortfolioRepository()
+      .upsertUserWatchlistRecord(session.userId, created.id, created.name, created.symbols)
+      .catch(() => {});
+  }
 
   if (!storage.persistent) {
     const prev = readWatchlistsFromCookie(req) ?? (await engine.listWatchlists()).filter((w) => w.id !== created.id);

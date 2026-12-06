@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Heebo, Inter, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 import { LanguageProvider } from '@/components/LanguageProvider';
+import { AuthProvider } from '@/components/AuthProvider';
 import { LiveFeedProvider } from '@/components/LiveFeedProvider';
 import { AppShell } from '@/components/AppShell';
 
@@ -42,9 +43,11 @@ export default function RootLayout({
     >
       <body>
         <LanguageProvider>
-          <LiveFeedProvider>
-            <AppShell>{children}</AppShell>
-          </LiveFeedProvider>
+          <AuthProvider>
+            <LiveFeedProvider>
+              <AppShell>{children}</AppShell>
+            </LiveFeedProvider>
+          </AuthProvider>
         </LanguageProvider>
       </body>
     </html>

@@ -1232,7 +1232,7 @@ button {
   background: rgba(11, 16, 23, 0.96);
   backdrop-filter: blur(12px);
   border-top: 1px solid var(--border-strong);
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
 }
 
 .mobile-tab {
@@ -1629,6 +1629,157 @@ button {
   line-height: 1.5;
   color: #dbe5f1;
   font-weight: 400;
+}
+
+/* Auth User Chip & Google Login */
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 9px 0 5px;
+  background: var(--bg-panel-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  color: var(--text-primary);
+  transition: border-color 120ms ease, background 120ms ease;
+  max-width: 170px;
+}
+
+.user-chip:hover {
+  border-color: var(--border-strong);
+  background: #1a2332;
+}
+
+.user-avatar-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--signal-info-soft);
+  color: var(--signal-info-text);
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.user-avatar-dot img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.login-shell {
+  max-width: 460px;
+  margin: 24px auto;
+  width: 100%;
+}
+
+.google-oauth-btn {
+  width: 100%;
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: #f8fafc;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: var(--radius-md);
+  font-size: 13.5px;
+  font-weight: 650;
+  transition: background 120ms ease;
+}
+
+.google-oauth-btn:hover {
+  background: #ffffff;
+}
+
+.google-oauth-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Portfolio Allocation Bar & Form */
+.portfolio-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+
+.portfolio-form-grid .field {
+  min-width: 0;
+}
+
+.portfolio-form-grid .field input,
+.portfolio-form-grid .field select {
+  width: 100%;
+  min-width: 0;
+}
+
+.allocation-bar {
+  display: flex;
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #17202c;
+  border: 1px solid var(--border-subtle);
+  gap: 2px;
+}
+
+.allocation-seg {
+  height: 100%;
+  min-width: 3px;
+  transition: width 220ms ease;
+}
+
+.allocation-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 10px;
+  font-size: 11.5px;
+}
+
+.allocation-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.allocation-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+/* Manager User Detail Panel */
+.manager-detail-box {
+  padding: 14px 16px;
+  background: #0b1017;
+  border-top: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (max-width: 1024px) {
+  .portfolio-form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .portfolio-form-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 

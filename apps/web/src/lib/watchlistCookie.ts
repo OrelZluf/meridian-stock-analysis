@@ -1,7 +1,9 @@
 import type { AlertRule, Watchlist } from '@meridian/core';
+import type { PortfolioPosition } from './auth';
 
 export const WATCHLIST_COOKIE_NAME = 'meridian_watchlists_v1';
 export const ALERTS_COOKIE_NAME = 'meridian_alerts_v1';
+export const POSITIONS_COOKIE_NAME = 'meridian_positions_v1';
 
 interface CompactWatchlist {
   id: string;
@@ -86,4 +88,49 @@ export function buildAlertsCookieHeader(rules: AlertRule[]): string {
   const encoded = encodeURIComponent(JSON.stringify(rules.slice(0, 25)));
   const secure = process.env.VERCEL ? '; Secure' : '';
   return `${ALERTS_COOKIE_NAME}=${encoded}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
+}
+
+export function readPositionsFromCookie(req: Request, userId: string): PortfolioPosition[] | null {
+  try {
+    const cookies = parseCookieHeader(req.headers.get('cookie'));
+    const raw = cookies[POSITIONS_COOKIE_NAME];
+    if (!raw) return null;
+    const parsed = JSON.parse(decodeURIComponent(raw)) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const now = new Date().toISOString();
+    return parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        id: String(item.id || `pos-${Math.random().toString(36).slice(2, 10)}`),
+        userId: String(item.userId || userId),
+        symbol: String(item.symbol || '').trim().toUpperCase(),
+        shares: Number(item.shares || 0),
+        avgCost: Number(item.avgCost || 0),
+        notes: String(item.notes || ''),
+        createdAt: String(item.createdAt || now),
+        updatedAt: String(item.updatedAt || now),
+      }))
+      .filter((p) => p.symbol && p.shares > 0 && p.userId === userId);
+  } catch {
+    return null;
+  }
+}
+
+export function buildPositionsCookieHeader(positions: PortfolioPosition[]): string {
+  const compact = positions.slice(0, 30).map((p) => ({
+    id: p.id,
+    userId: p.userId,
+    symbol: p.symbol,
+    shares: p.shares,
+    avgCost: p.avgCost,
+    notes: p.notes.slice(0, 80),
+  }));
+  const encoded = encodeURIComponent(JSON.stringify(compact));
+  const secure = process.env.VERCEL ? '; Secure' : '';
+  return `${POSITIONS_COOKIE_NAME}=${encoded}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
+}
+
+export function clearPositionsCookieHeader(): string {
+  const secure = process.env.VERCEL ? '; Secure' : '';
+  return `${POSITIONS_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
 }

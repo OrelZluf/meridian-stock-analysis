@@ -227,7 +227,7 @@ test.describe('Meridian Stock Analysis Platform — Live Data, ENG/HEB & Mobile 
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
 
-    for (const route of ['/?symbol=NVDA', '/screener', '/watchlists', '/system']) {
+    for (const route of ['/?symbol=NVDA', '/screener', '/portfolio', '/watchlists', '/system', '/login', '/manager']) {
       await page.goto(route);
       await expect(page.locator('.mobile-bottom-nav')).toBeVisible();
       await expect(page.locator('#mobile-symbol-search')).toBeVisible();
@@ -288,5 +288,74 @@ test.describe('Meridian Stock Analysis Platform — Live Data, ENG/HEB & Mobile 
     const meanTextAfter = await page.locator('.gauge-mean-label').textContent();
 
     expect(meanTextAfter).toBe(meanTextBefore);
+  });
+
+  test('10. Login, Portfolio P/L persistence across reload, and Manager role restriction (orelz16@gmail.com only)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 1. Sign in as a regular user via /login
+    await page.goto('/login');
+    await expect(page.locator('#btn-google-signin')).toBeVisible();
+    await page.fill('#demo-email', 'investor.e2e@gmail.com');
+    await page.fill('#demo-name', 'E2E Investor');
+    await page.click('#btn-demo-signin');
+    await page.waitForURL(/\/portfolio/);
+
+    // 2. Add a stock position & verify live P/L + target projection + persistence across reload
+    await page.selectOption('#pos-ticker-select', 'NVDA');
+    await page.fill('#pos-shares', '12');
+    await page.fill('#pos-avg-cost', '110');
+    await page.fill('#pos-notes', 'E2E Core Long');
+    await page.click('#btn-save-position');
+
+    await expect(page.locator('#portfolio-save-feedback')).toContainText(/NVDA/);
+    await expect(page.locator('#kpi-market-value')).not.toHaveText('$0.00');
+    await expect(page.locator('.allocation-bar')).toBeVisible();
+
+    await page.reload();
+    await expect(page.locator('tbody tr').first()).toContainText('NVDA');
+
+    // 3. Regular user MUST be blocked from Manager Console (403 API + Access Denied UI)
+    await expect(page.locator('#nav-manager')).toBeHidden();
+    const deniedStatus = await page.evaluate(async () => {
+      const r = await fetch('/api/manager/overview');
+      return r.status;
+    });
+    expect(deniedStatus).toBe(403);
+    await page.goto('/manager');
+    await expect(page.locator('#manager-access-denied')).toBeVisible();
+
+    // 4. Sign out and sign in as the authorized manager (orelz16@gmail.com)
+    await page.click('#topbar-logout-btn');
+    await page.waitForURL(/\/login/);
+    await page.fill('#demo-email', 'orelz16@gmail.com');
+    await page.fill('#demo-name', 'Orel Manager');
+    await page.click('#btn-demo-signin');
+    await page.waitForURL(/\/portfolio/);
+
+    // 5. Manager link appears and /manager shows all users & investor.e2e@gmail.com's NVDA holding
+    await expect(page.locator('#nav-manager')).toBeVisible();
+    await page.click('#nav-manager');
+    await page.waitForURL(/\/manager/);
+
+    await expect(page.locator('#mgr-stat-users')).toBeVisible();
+    await expect(page.getByText('investor.e2e@gmail.com')).toBeVisible();
+    await page.getByText('investor.e2e@gmail.com').click();
+    await expect(page.locator('#manager-user-inspector')).toContainText('NVDA');
+    await expect(page.locator('#btn-manager-export-csv')).toBeVisible();
+
+    // Clean up test position under investor.e2e@gmail.com
+    await page.click('#topbar-logout-btn');
+    await page.waitForURL(/\/login/);
+    await page.fill('#demo-email', 'investor.e2e@gmail.com');
+    await page.click('#btn-demo-signin');
+    await page.waitForURL(/\/portfolio/);
+    const delBtn = page.getByRole('button', { name: 'Delete NVDA' });
+    if (await delBtn.isVisible()) {
+      await delBtn.click();
+    }
+    await page.click('#topbar-logout-btn');
   });
 });

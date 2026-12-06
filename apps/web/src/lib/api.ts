@@ -166,4 +166,189 @@ export const api = {
         ? `/api/audit/synthesis?symbol=${encodeURIComponent(symbol)}`
         : '/api/audit/synthesis'
     ),
+
+  // Auth
+  getMe: () =>
+    apiFetch<{
+      user: ClientUser | null;
+      googleConfigured: boolean;
+      storage?: WatchlistStorageInfo;
+    }>('/api/auth/me'),
+
+  demoLogin: (email: string, name?: string) =>
+    apiFetch<{ user: ClientUser }>('/api/auth/demo', {
+      method: 'POST',
+      body: JSON.stringify({ email, name }),
+    }),
+
+  logout: () => apiFetch<{ loggedOut: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  // Portfolio & P/L Positions
+  getPortfolio: () =>
+    apiFetch<{
+      positions: ClientPortfolioPosition[];
+      summary: ClientPortfolioSummary;
+      authenticated: boolean;
+      storage?: WatchlistStorageInfo;
+    }>('/api/portfolio'),
+
+  addPosition: (payload: {
+    symbol: string;
+    shares: number;
+    avgCost: number;
+    notes?: string;
+  }) =>
+    apiFetch<{
+      position: ClientPortfolioPosition;
+      positions: ClientPortfolioPosition[];
+      summary: ClientPortfolioSummary;
+      storage?: WatchlistStorageInfo;
+    }>('/api/portfolio', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updatePosition: (
+    id: string,
+    patch: { shares?: number; avgCost?: number; notes?: string }
+  ) =>
+    apiFetch<{
+      position: ClientPortfolioPosition;
+      positions: ClientPortfolioPosition[];
+      summary: ClientPortfolioSummary;
+      storage?: WatchlistStorageInfo;
+    }>(`/api/portfolio/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deletePosition: (id: string) =>
+    apiFetch<{
+      deleted: boolean;
+      positions: ClientPortfolioPosition[];
+      summary: ClientPortfolioSummary;
+      storage?: WatchlistStorageInfo;
+    }>(`/api/portfolio/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // Manager Dashboard (orelz16@gmail.com only)
+  getManagerOverview: () => apiFetch<ManagerOverviewResponse>('/api/manager/overview'),
 };
+
+export interface ClientUser {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  provider: 'google' | 'demo';
+  role: 'manager' | 'user';
+  createdAt: string;
+  lastLoginAt: string;
+}
+
+export interface ClientPortfolioPosition {
+  id: string;
+  userId: string;
+  symbol: string;
+  shares: number;
+  avgCost: number;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+  name: string;
+  sector: string;
+  livePrice: number;
+  dayChangePct: number;
+  targetMean: number;
+  meanSpreadPct: number;
+  trend: string;
+  ratingLabel: string;
+  costBasis: number;
+  marketValue: number;
+  unrealizedPl: number;
+  unrealizedPlPct: number;
+  projectedValueAtTarget: number;
+  projectedPlAtTarget: number;
+  projectedUpsideFromSpot: number;
+  weightPct: number;
+}
+
+export interface ClientPortfolioSummary {
+  totalCostBasis: number;
+  totalMarketValue: number;
+  totalUnrealizedPl: number;
+  totalUnrealizedPlPct: number;
+  projectedValueAtTarget: number;
+  projectedUpsideDollar: number;
+  projectedUpsidePct: number;
+  positionsCount: number;
+  topHoldingSymbol: string | null;
+  topHoldingWeightPct: number;
+}
+
+export interface ManagerUserPosition {
+  id: string;
+  symbol: string;
+  name: string;
+  shares: number;
+  avgCost: number;
+  livePrice: number;
+  marketValue: number;
+  unrealizedPl: number;
+  unrealizedPlPct: number;
+  targetMean: number;
+  meanSpreadPct: number;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface ManagerUserEntry extends ClientUser {
+  holdingsCount: number;
+  watchlistsCount: number;
+  totalCostBasis: number;
+  totalMarketValue: number;
+  totalUnrealizedPl: number;
+  totalUnrealizedPlPct: number;
+  projectedValueAtTarget: number;
+  positions: ManagerUserPosition[];
+  watchlists: Array<{
+    watchlistId: string;
+    userId: string;
+    name: string;
+    symbols: string[];
+    updatedAt: string;
+  }>;
+}
+
+export interface ManagerTopStock {
+  symbol: string;
+  name: string;
+  livePrice: number;
+  targetMean: number;
+  meanSpreadPct: number;
+  trend: string;
+  holdersCount: number;
+  watchersCount: number;
+  totalShares: number;
+  combinedMarketValue: number;
+}
+
+export interface ManagerOverviewResponse {
+  manager: { email: string; name: string };
+  storage: WatchlistStorageInfo;
+  stats: {
+    totalUsers: number;
+    activeLast24h: number;
+    totalPositions: number;
+    totalUserWatchlists: number;
+    totalTrackedAum: number;
+    totalCostBasis: number;
+    totalUnrealizedPl: number;
+    totalUnrealizedPlPct: number;
+    totalProjectedAum: number;
+    uniqueSymbolsHeld: number;
+  };
+  users: ManagerUserEntry[];
+  topStocks: ManagerTopStock[];
+}

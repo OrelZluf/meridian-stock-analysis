@@ -8,14 +8,19 @@ import {
   AlertTriangle,
   Bell,
   Bookmark,
+  Briefcase,
   CandlestickChart,
   Filter,
   List,
+  LogIn,
+  LogOut,
   RefreshCw,
   Search,
   ShieldCheck,
+  Users,
   X,
 } from 'lucide-react';
+import { useAuth } from './AuthProvider';
 import { useLiveFeed } from './LiveFeedProvider';
 import { useLanguage } from './LanguageProvider';
 import { translateSector, translateSession } from '@/lib/i18n';
@@ -24,6 +29,7 @@ import { formatPrice, formatSignedPct, formatTimestamp } from '@/lib/format';
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { locale, setLocale, t } = useLanguage();
+  const { user, isManager, logout } = useAuth();
 
   const {
     activeSymbol,
@@ -447,6 +453,57 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <span className="alert-badge">{unreadAlertCount}</span>
             )}
           </a>
+
+          {user ? (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <a
+                href={isManager ? '/manager' : '/portfolio'}
+                id="topbar-user-chip"
+                className="user-chip hide-mobile"
+                title={user.email}
+              >
+                <span className="user-avatar-dot">
+                  {user.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={user.avatarUrl} alt={user.name} referrerPolicy="no-referrer" />
+                  ) : (
+                    user.name.slice(0, 1).toUpperCase()
+                  )}
+                </span>
+                <span
+                  style={{
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {user.name}
+                </span>
+              </a>
+              <button
+                type="button"
+                id="topbar-logout-btn"
+                className="alert-btn hide-mobile"
+                onClick={() => {
+                  void logout().then(() => window.location.assign('/login'));
+                }}
+                aria-label={t('signOut')}
+                title={t('signOut')}
+              >
+                <LogOut size={14} />
+              </button>
+            </div>
+          ) : (
+            <a
+              href="/login"
+              id="topbar-login-link"
+              className="btn btn-sm"
+              style={{ height: 28, padding: '0 9px', fontSize: 11.5 }}
+            >
+              <LogIn size={13} />
+              <span className="hide-mobile">{t('signIn')}</span>
+            </a>
+          )}
         </div>
       </header>
 
@@ -518,6 +575,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </span>
             </a>
             <a
+              href="/portfolio"
+              id="nav-portfolio"
+              className={`rail-link ${pathname === '/portfolio' ? 'active' : ''}`}
+            >
+              <span className="rail-link-left">
+                <Briefcase size={14} />
+                <span>{t('navPortfolio')}</span>
+              </span>
+            </a>
+            <a
               href="/watchlists"
               id="nav-watchlists"
               className={`rail-link ${pathname === '/watchlists' ? 'active' : ''}`}
@@ -542,6 +609,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <span>{t('navSystem')}</span>
               </span>
             </a>
+            {isManager && (
+              <a
+                href="/manager"
+                id="nav-manager"
+                className={`rail-link ${pathname === '/manager' ? 'active' : ''}`}
+              >
+                <span className="rail-link-left">
+                  <Users size={14} />
+                  <span>{t('navManager')}</span>
+                </span>
+                <span className="pill pill-info" style={{ padding: '0 5px', fontSize: 9.5 }}>
+                  {t('managerRoleBadge')}
+                </span>
+              </a>
+            )}
           </nav>
 
           <div className="rail-section" style={{ flex: 1, borderBottom: 'none' }}>
@@ -590,6 +672,55 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  gap: 8,
+                  paddingBottom: 10,
+                  marginBottom: 10,
+                  borderBottom: '1px solid var(--border-subtle)',
+                }}
+              >
+                {user ? (
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12, fontWeight: 650 }}>{user.name}</div>
+                    <div className="text-muted mono" style={{ fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {user.email}
+                    </div>
+                  </div>
+                ) : (
+                  <a href="/login" className="btn btn-sm btn-primary">
+                    <LogIn size={12} /> {t('signIn')}
+                  </a>
+                )}
+                {user && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      void logout().then(() => window.location.assign('/login'));
+                    }}
+                  >
+                    <LogOut size={12} /> {t('signOut')}
+                  </button>
+                )}
+              </div>
+
+              {isManager && (
+                <a
+                  href="/manager"
+                  className="btn btn-sm btn-active"
+                  style={{ width: '100%', justifyContent: 'space-between', marginBottom: 10 }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Users size={13} /> {t('navManager')}
+                  </span>
+                  <span className="pill pill-info">{t('managerRoleBadge')}</span>
+                </a>
+              )}
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
                   marginBottom: 10,
                 }}
               >
@@ -626,7 +757,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           id="mobile-nav-terminal"
           className={`mobile-tab ${pathname === '/' ? 'active' : ''}`}
         >
-          <CandlestickChart size={18} />
+          <CandlestickChart size={17} />
           <span>{t('navTerminalShort')}</span>
         </a>
         <a
@@ -634,25 +765,44 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           id="mobile-nav-screener"
           className={`mobile-tab ${pathname === '/screener' ? 'active' : ''}`}
         >
-          <Filter size={18} />
+          <Filter size={17} />
           <span>{t('navScreenerShort')}</span>
+        </a>
+        <a
+          href="/portfolio"
+          id="mobile-nav-portfolio"
+          className={`mobile-tab ${pathname === '/portfolio' ? 'active' : ''}`}
+        >
+          <Briefcase size={17} />
+          <span>{t('navPortfolioShort')}</span>
         </a>
         <a
           href="/watchlists"
           id="mobile-nav-watchlists"
           className={`mobile-tab ${pathname === '/watchlists' ? 'active' : ''}`}
         >
-          <Bookmark size={18} />
+          <Bookmark size={17} />
           <span>{t('navWatchlistsShort')}</span>
         </a>
-        <a
-          href="/system"
-          id="mobile-nav-system"
-          className={`mobile-tab ${pathname === '/system' ? 'active' : ''}`}
-        >
-          <Activity size={18} />
-          <span>{t('navSystemShort')}</span>
-        </a>
+        {isManager ? (
+          <a
+            href="/manager"
+            id="mobile-nav-manager"
+            className={`mobile-tab ${pathname === '/manager' ? 'active' : ''}`}
+          >
+            <Users size={17} />
+            <span>{t('navManagerShort')}</span>
+          </a>
+        ) : (
+          <a
+            href="/system"
+            id="mobile-nav-system"
+            className={`mobile-tab ${pathname === '/system' ? 'active' : ''}`}
+          >
+            <Activity size={17} />
+            <span>{t('navSystemShort')}</span>
+          </a>
+        )}
       </nav>
 
       {/* Live Smart Alert Toast Stack */}

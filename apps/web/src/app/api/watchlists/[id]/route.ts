@@ -1,5 +1,7 @@
 import type { Watchlist } from '@meridian/core';
+import { getSessionFromRequest } from '@/lib/auth';
 import { getServerEngine, jsonWithCompliance } from '@/lib/serverEngine';
+import { getUserPortfolioRepository } from '@/lib/userPortfolioDb';
 import {
   buildWatchlistsCookieHeader,
   readWatchlistsFromCookie,
@@ -19,6 +21,7 @@ export async function PATCH(
   };
   const engine = getServerEngine();
   const storage = engine.getStorageInfo();
+  const session = getSessionFromRequest(req);
 
   if (!storage.persistent) {
     const base = readWatchlistsFromCookie(req) ?? (await engine.listWatchlists());
@@ -47,6 +50,11 @@ export async function PATCH(
     nextList[idx] = updated;
     await engine.updateWatchlist(id, patch).catch(() => {});
     await engine.hydrateMissingSymbols(updated.symbols);
+    if (session) {
+      void getUserPortfolioRepository()
+        .upsertUserWatchlistRecord(session.userId, updated.id, updated.name, updated.symbols)
+        .catch(() => {});
+    }
     return jsonWithCompliance(
       { watchlist: updated, watchlists: nextList, storage },
       200,
@@ -58,6 +66,11 @@ export async function PATCH(
   if (!updated) {
     return jsonWithCompliance({ error: 'Watchlist not found.' }, 404);
   }
+  if (session) {
+    void getUserPortfolioRepository()
+      .upsertUserWatchlistRecord(session.userId, updated.id, updated.name, updated.symbols)
+      .catch(() => {});
+  }
   return jsonWithCompliance({ watchlist: updated, storage });
 }
 
@@ -68,6 +81,8 @@ export async function DELETE(
   const { id } = await context.params;
   const engine = getServerEngine();
   const storage = engine.getStorageInfo();
+
+  void getUserPortfolioRepository().deleteUserWatchlistRecord(id).catch(() => {});
 
   if (!storage.persistent) {
     const base = readWatchlistsFromCookie(req) ?? (await engine.listWatchlists());
