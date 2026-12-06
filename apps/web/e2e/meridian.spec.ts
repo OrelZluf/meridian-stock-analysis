@@ -238,4 +238,36 @@ test.describe('Meridian Stock Analysis Platform — Live Data, ENG/HEB & Mobile 
     await page.click('#lang-btn-en');
     await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
   });
+
+  test('9. Live analyst target stays consistent across batch refresh (never reverts to stale seed target)', async ({
+    page,
+    request,
+  }) => {
+    const [detailRes, listRes] = await Promise.all([
+      request.get('/api/equities/GOOGL'),
+      request.get('/api/equities?refresh=1'),
+    ]);
+    expect(detailRes.status()).toBe(200);
+    expect(listRes.status()).toBe(200);
+
+    const detailJson = await detailRes.json();
+    const listJson = await listRes.json();
+    const listGoogl = listJson.equities.find((e: { symbol: string }) => e.symbol === 'GOOGL');
+    expect(listGoogl).toBeTruthy();
+
+    // Batch list and detail endpoint must agree on live Wall Street Mean Target
+    expect(Math.abs(detailJson.equity.consensus.targetMean - listGoogl.consensus.targetMean)).toBeLessThan(1);
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/?symbol=GOOGL');
+    await expect(page.locator('#active-symbol-heading')).toHaveText('GOOGL');
+    const meanTextBefore = await page.locator('.gauge-mean-label').textContent();
+
+    // Trigger manual refresh (simulating 1m/2m scheduled refresh cycle)
+    await page.click('#btn-refresh-live');
+    await page.waitForTimeout(1200);
+    const meanTextAfter = await page.locator('.gauge-mean-label').textContent();
+
+    expect(meanTextAfter).toBe(meanTextBefore);
+  });
 });

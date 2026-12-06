@@ -3,7 +3,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { BellPlus, BookmarkPlus, Check } from 'lucide-react';
-import type { AlertRuleType, EquityDetail, Timeframe } from '@meridian/core';
+import { computeSpreadMetrics, type AlertRuleType, type EquityDetail, type Timeframe } from '@meridian/core';
 import { api } from '@/lib/api';
 import { useLiveFeed } from '@/components/LiveFeedProvider';
 import { useLanguage } from '@/components/LanguageProvider';
@@ -98,6 +98,11 @@ function TerminalView() {
     if (!detail || detail.symbol !== symbol) return null;
     if (!liveSummary) return detail;
 
+    const liveTs = new Date(liveSummary.tick.timestamp).getTime();
+    const detailTs = new Date(detail.tick.timestamp).getTime();
+    const activeTick =
+      Number.isFinite(liveTs) && liveTs >= detailTs ? liveSummary.tick : detail.tick;
+
     const updatedCandles = { ...detail.candles };
     for (const tf of ['15m', '1h', '1D'] as Timeframe[]) {
       const arr = updatedCandles[tf];
@@ -107,29 +112,23 @@ function TerminalView() {
           ...arr.slice(0, -1),
           {
             ...last,
-            close: liveSummary.tick.lastPrice,
-            high: Math.max(last.high, liveSummary.tick.lastPrice),
-            low: Math.min(last.low, liveSummary.tick.lastPrice),
+            close: activeTick.lastPrice,
+            high: Math.max(last.high, activeTick.lastPrice),
+            low: Math.min(last.low, activeTick.lastPrice),
           },
         ];
       }
     }
 
+    // Always preserve authoritative live detail.consensus fetched from /api/equities/[symbol]
+    // so a background batch list refresh can never revert analyst targets to stale values.
+    const spread = computeSpreadMetrics(activeTick.lastPrice, detail.consensus);
+
     return {
       ...detail,
-      tick: liveSummary.tick,
-      spread: liveSummary.spread,
-      consensus: liveSummary.consensus,
+      tick: activeTick,
+      spread,
       candles: updatedCandles,
-      technicals: {
-        ...detail.technicals,
-        '1D': {
-          ...detail.technicals['1D'],
-          rsi14: liveSummary.technical1D.rsi14,
-          trend: liveSummary.technical1D.trend,
-          rvol: liveSummary.tick.rvol,
-        },
-      },
     };
   }, [detail, liveSummary, symbol]);
 

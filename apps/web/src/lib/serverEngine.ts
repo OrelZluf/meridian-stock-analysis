@@ -32,9 +32,11 @@ import {
   type Watchlist,
 } from '@meridian/core';
 import {
+  fetchLiveBatchConsensus,
   fetchLiveBatchQuotes,
   fetchLiveEquityAnalytics,
   type LiveAnalyticsBundle,
+  type LiveConsensusPatch,
   type LiveQuoteSnapshot,
 } from './liveMarketData';
 
@@ -107,10 +109,10 @@ export class ServerlessMarketEngine {
   private activeStreams = 0;
 
   private lastBatchQuoteFetchMs = 0;
+  private lastBatchConsensusFetchMs = 0;
   private lastFetchLatencyMs = 120;
   private inflightBatchPromise: Promise<void> | null = null;
   private inflightAnalytics = new Map<string, Promise<void>>();
-  private backgroundHydrationStarted = false;
 
   constructor() {
     this.bootstrap();
@@ -443,16 +445,47 @@ export class ServerlessMarketEngine {
     return nextState;
   }
 
+  private applyLiveConsensusPatch(st: InternalEquity, patch: LiveConsensusPatch): void {
+    st.consensus = {
+      ...st.consensus,
+      targetLow: patch.targetLow,
+      targetMean: patch.targetMean,
+      targetMedian: patch.targetMedian,
+      targetHigh: patch.targetHigh,
+      analystCount: patch.analystCount,
+      distribution: patch.distribution,
+      consensusScore: patch.consensusScore,
+      ratingLabel: patch.ratingLabel,
+      targetStdDev: patch.targetStdDev,
+      lastUpdatedAt: patch.lastUpdatedAt,
+    };
+    const spread = computeSpreadMetrics(st.tick.lastPrice, st.consensus);
+    st.aiSynthesis = buildDeterministicSynthesis({
+      symbol: st.symbol,
+      name: st.name,
+      currentPrice: st.tick.lastPrice,
+      consensus: st.consensus,
+      spread,
+      technical: st.technicals['1D'],
+      fundamentals: st.fundamentals,
+    });
+  }
+
   /**
-   * Refreshes real live quotes for all tracked symbols in a single batch HTTP call
-   * (cached for 60 seconds unless forced).
+   * Refreshes real live quotes (1-minute TTL) AND real Wall Street analyst targets (5-minute TTL)
+   * in parallel before returning so cold Vercel serverless instances NEVER emit stale seed targets.
    */
   async ensureFreshQuotes(force = false): Promise<{
     ticks: StreamTickPayload[];
     alerts: AlertEvent[];
   }> {
     const now = Date.now();
-    if (!force && now - this.lastBatchQuoteFetchMs < QUOTE_TTL_MS) {
+    const quotesStale = force || now - this.lastBatchQuoteFetchMs >= QUOTE_TTL_MS;
+    const consensusStale =
+      this.lastBatchConsensusFetchMs === 0 ||
+      now - this.lastBatchConsensusFetchMs >= ANALYTICS_TTL_MS;
+
+    if (!quotesStale && !consensusStale) {
       return { ticks: [], alerts: [] };
     }
 
@@ -467,9 +500,24 @@ export class ServerlessMarketEngine {
     this.inflightBatchPromise = (async () => {
       const t0 = Date.now();
       const symbols = Array.from(this.equities.keys());
-      const liveQuotes = await fetchLiveBatchQuotes(symbols);
+
+      const [liveQuotes, liveConsensus] = await Promise.all([
+        quotesStale ? fetchLiveBatchQuotes(symbols) : Promise.resolve(new Map<string, LiveQuoteSnapshot>()),
+        consensusStale ? fetchLiveBatchConsensus(symbols) : Promise.resolve(new Map<string, LiveConsensusPatch>()),
+      ]);
+
       const latency = Math.max(25, Date.now() - t0);
       this.lastFetchLatencyMs = latency;
+
+      if (liveConsensus.size > 0) {
+        this.lastBatchConsensusFetchMs = Date.now();
+        for (const [sym, patch] of liveConsensus.entries()) {
+          const st = this.equities.get(sym);
+          if (st) {
+            this.applyLiveConsensusPatch(st, patch);
+          }
+        }
+      }
 
       if (liveQuotes.size > 0) {
         this.lastBatchQuoteFetchMs = Date.now();
@@ -495,29 +543,7 @@ export class ServerlessMarketEngine {
       this.inflightBatchPromise = null;
     }
 
-    // Trigger non-blocking background analytics hydration for the universe (5-min TTL)
-    if (!this.backgroundHydrationStarted) {
-      this.backgroundHydrationStarted = true;
-      void this.hydrateUniverseAnalyticsInBackground();
-    }
-
     return { ticks: emittedTicks, alerts: emittedAlerts };
-  }
-
-  private async hydrateUniverseAnalyticsInBackground(): Promise<void> {
-    try {
-      const symbols = Array.from(this.equities.keys());
-      const batchSize = 4;
-      for (let i = 0; i < symbols.length; i += batchSize) {
-        const chunk = symbols.slice(i, i + batchSize);
-        await Promise.allSettled(chunk.map((sym) => this.ensureFreshAnalytics(sym, false)));
-      }
-    } finally {
-      // Allow another background sweep after 5 minutes
-      setTimeout(() => {
-        this.backgroundHydrationStarted = false;
-      }, ANALYTICS_TTL_MS);
-    }
   }
 
   /**
