@@ -56,6 +56,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [selectedWatchlistId, setSelectedWatchlistId] = useState<string>('');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
+  const mobileSearchWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!selectedWatchlistId && watchlists.length > 0) {
@@ -84,16 +85,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const onClickOutside = (e: MouseEvent) => {
-      if (
-        searchWrapRef.current &&
-        !searchWrapRef.current.contains(e.target as Node)
-      ) {
+    const onClickOutside = (e: Event) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      const inDesktop = searchWrapRef.current?.contains(target) ?? false;
+      const inMobile = mobileSearchWrapRef.current?.contains(target) ?? false;
+      if (!inDesktop && !inMobile) {
         setSearchOpen(false);
       }
     };
     document.addEventListener('mousedown', onClickOutside);
-    return () => document.removeEventListener('mousedown', onClickOutside);
+    document.addEventListener('touchstart', onClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', onClickOutside);
+      document.removeEventListener('touchstart', onClickOutside);
+    };
   }, []);
 
   const searchMatches = useMemo(() => {
@@ -254,70 +260,76 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const renderSearchDropdown = () =>
     searchOpen && (
       <div className="search-dropdown" role="listbox">
-        {rawTypedTicker && (
-          <button
-            type="button"
-            className="search-item"
-            onClick={() => jumpToSymbol(rawTypedTicker)}
-          >
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span className="mono text-info" style={{ fontWeight: 700 }}>
-                  {rawTypedTicker}
-                </span>
-                <span className="text-secondary" style={{ fontSize: 11.5 }}>
-                  {t('lookupTicker')} ({rawTypedTicker})
-                </span>
-              </div>
-            </div>
-            <span className="pill pill-info mono">LIVE</span>
-          </button>
-        )}
         {searchMatches.length === 0 && !rawTypedTicker ? (
           <div style={{ padding: '12px', color: 'var(--text-muted)' }}>
             {t('noMatches')}
           </div>
         ) : (
-          searchMatches.map((eq) => (
-            <button
-              key={eq.symbol}
-              type="button"
-              className="search-item"
-              onClick={() => jumpToSymbol(eq.symbol)}
-            >
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span className="mono" style={{ fontWeight: 700 }}>
-                    {eq.symbol}
-                  </span>
-                  <span className="text-secondary" style={{ fontSize: 11.5 }}>
-                    {eq.name}
-                  </span>
+          <>
+            {searchMatches.map((eq) => (
+              <button
+                key={eq.symbol}
+                type="button"
+                className="search-item"
+                data-symbol={eq.symbol}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => jumpToSymbol(eq.symbol)}
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span className="mono" style={{ fontWeight: 700 }}>
+                      {eq.symbol}
+                    </span>
+                    <span className="text-secondary" style={{ fontSize: 11.5 }}>
+                      {eq.name}
+                    </span>
+                  </div>
+                  <div className="text-muted" style={{ fontSize: 10.5 }}>
+                    {eq.exchange} · {translateSector(eq.sector, locale)} ·{' '}
+                    {eq.consensus.analystCount} {t('analysts')}
+                  </div>
                 </div>
-                <div className="text-muted" style={{ fontSize: 10.5 }}>
-                  {eq.exchange} · {translateSector(eq.sector, locale)} ·{' '}
-                  {eq.consensus.analystCount} {t('analysts')}
+                <div style={{ textAlign: locale === 'he' ? 'left' : 'right' }}>
+                  <div className="mono" style={{ fontWeight: 650 }}>
+                    {formatPrice(eq.tick.lastPrice)}
+                  </div>
+                  <div
+                    className={`mono ${
+                      eq.spread.zone === 'upside'
+                        ? 'text-up'
+                        : eq.spread.zone === 'overvalued'
+                          ? 'text-down'
+                          : 'text-fair'
+                    }`}
+                    style={{ fontSize: 11, fontWeight: 600 }}
+                  >
+                    {formatSignedPct(eq.spread.meanSpreadPct, 1)} {t('vsTgt')}
+                  </div>
                 </div>
-              </div>
-              <div style={{ textAlign: locale === 'he' ? 'left' : 'right' }}>
-                <div className="mono" style={{ fontWeight: 650 }}>
-                  {formatPrice(eq.tick.lastPrice)}
+              </button>
+            ))}
+            {rawTypedTicker && (
+              <button
+                type="button"
+                className="search-item"
+                data-symbol={rawTypedTicker}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => jumpToSymbol(rawTypedTicker)}
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span className="mono text-info" style={{ fontWeight: 700 }}>
+                      {rawTypedTicker}
+                    </span>
+                    <span className="text-secondary" style={{ fontSize: 11.5 }}>
+                      {t('lookupTicker')} ({rawTypedTicker})
+                    </span>
+                  </div>
                 </div>
-                <div
-                  className={`mono ${
-                    eq.spread.zone === 'upside'
-                      ? 'text-up'
-                      : eq.spread.zone === 'overvalued'
-                        ? 'text-down'
-                        : 'text-fair'
-                  }`}
-                  style={{ fontSize: 11, fontWeight: 600 }}
-                >
-                  {formatSignedPct(eq.spread.meanSpreadPct, 1)} {t('vsTgt')}
-                </div>
-              </div>
-            </button>
-          ))
+                <span className="pill pill-info mono">LIVE</span>
+              </button>
+            )}
+          </>
         )}
       </div>
     );
@@ -509,7 +521,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Mobile Full-Width Ticker Search Bar */}
       <div className="mobile-search-bar show-mobile-only">
-        <div style={{ position: 'relative', width: '100%' }}>
+        <div style={{ position: 'relative', width: '100%' }} ref={mobileSearchWrapRef}>
           {renderSearchBox('mobile-symbol-search')}
           {renderSearchDropdown()}
         </div>

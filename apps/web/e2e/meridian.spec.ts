@@ -89,16 +89,39 @@ test.describe('Meridian Stock Analysis Platform — Live Data, ENG/HEB & Mobile 
     expect(failedRequests).toEqual([]);
   });
 
-  test('3. Custom live US ticker search (COIN + Enter) loads live quote & analyst target', async ({
+  test('3. Symbol search works via both clicking dropdown results (desktop & mobile) and pressing Enter (COIN)', async ({
     page,
   }) => {
+    // Desktop: type stock name ("Tesla") and CLICK the dropdown result
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/?symbol=NVDA');
     await expect(page.locator('#active-symbol-heading')).toHaveText('NVDA');
 
-    const search = page.locator('#global-symbol-search');
-    await search.fill('COIN');
-    await search.press('Enter');
+    const desktopSearch = page.locator('#global-symbol-search');
+    await desktopSearch.click();
+    await desktopSearch.fill('Tesla');
+    const tslaOption = page.locator('.search-wrap .search-item[data-symbol="TSLA"]');
+    await expect(tslaOption).toBeVisible();
+    await tslaOption.click();
+    await page.waitForURL(/symbol=TSLA/);
+    await expect(page.locator('#active-symbol-heading')).toHaveText('TSLA');
+
+    // Mobile (390x844): type stock name ("Apple") and CLICK the dropdown result
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobileSearch = page.locator('#mobile-symbol-search');
+    await mobileSearch.click();
+    await mobileSearch.fill('Apple');
+    const aaplOption = page.locator('.mobile-search-bar .search-item[data-symbol="AAPL"]');
+    await expect(aaplOption).toBeVisible();
+    await aaplOption.click();
+    await page.waitForURL(/symbol=AAPL/);
+    await expect(page.locator('#active-symbol-heading')).toHaveText('AAPL');
+
+    // Desktop: custom live US ticker lookup via Enter (COIN)
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await desktopSearch.click();
+    await desktopSearch.fill('COIN');
+    await desktopSearch.press('Enter');
 
     await page.waitForURL(/symbol=COIN/);
     await expect(page.locator('#active-symbol-heading')).toHaveText('COIN');
