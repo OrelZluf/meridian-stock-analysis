@@ -381,4 +381,45 @@ test.describe('Meridian Stock Analysis Platform — Live Data, ENG/HEB & Mobile 
     }
     await page.click('#topbar-logout-btn');
   });
+
+  test('11. Weighted Analyst Price Targets, Market Confidence Gauge & Personal Tuning Drawer work end-to-end', async ({
+    page,
+    request,
+  }) => {
+    // 1. Verify API endpoint & DB tables directly
+    const apiRes = await request.get('/api/equities/NVDA/weighted-analysis?windowDays=180&alpha=2');
+    expect(apiRes.status()).toBe(200);
+    const apiJson = await apiRes.json();
+    expect(apiJson.analysis.analysts.length).toBeGreaterThanOrEqual(5);
+    expect(apiJson.analysis.marketConfidence.score).toBeGreaterThan(0);
+    expect(apiJson.analysis.marketConfidence.score).toBeLessThanOrEqual(100);
+    expect(apiJson.snapshots.length).toBeGreaterThanOrEqual(10);
+
+    // 2. Verify UI Hero Card, Gauge, Range Bar & Breakdown Table on Terminal
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/?symbol=NVDA');
+    await expect(page.locator('#weighted-analyst-engine')).toBeVisible();
+    await expect(page.locator('#weighted-target-value')).toContainText('$');
+    await expect(page.locator('#simple-avg-target-value')).toContainText('$');
+    await expect(page.locator('#quality-spread-badge')).toBeVisible();
+    await expect(page.locator('#market-confidence-score')).toBeVisible();
+    await expect(page.locator('#unified-price-range-bar')).toBeVisible();
+    await expect(page.locator('#signal-matrix-box')).toBeVisible();
+    await expect(page.locator('#analyst-breakdown-table tbody tr').first()).toBeVisible();
+
+    // 3. Open Personal Tuning Drawer and adjust alpha, window, and Weighted Median live
+    await page.click('#btn-toggle-tuning');
+    await expect(page.locator('#personal-tuning-drawer')).toBeVisible();
+
+    await page.click('#tuning-agg-median');
+    await expect(page.locator('#weighted-target-value')).toContainText('$');
+
+    await page.click('#tuning-window-90');
+    await page.click('#tuning-window-180');
+    await page.click('#tuning-agg-mean');
+
+    // 4. Trigger 12m Evaluation Sync job
+    await page.click('#btn-sync-weighted');
+    await expect(page.locator('#weighted-target-value')).toContainText('$');
+  });
 });

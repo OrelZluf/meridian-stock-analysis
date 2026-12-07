@@ -7,9 +7,12 @@ import type {
   EquityDetail,
   EquitySummary,
   ScreenerFilters,
+  StockConsensusSnapshotRecord,
   SynthesisAuditRecord,
   SystemTelemetry,
   Watchlist,
+  WeightedAnalysisResult,
+  WeightedTargetParams,
 } from '@meridian/core';
 
 export interface WatchlistStorageInfo {
@@ -234,6 +237,37 @@ export const api = {
 
   // Manager Dashboard (orelz16@gmail.com only)
   getManagerOverview: () => apiFetch<ManagerOverviewResponse>('/api/manager/overview'),
+
+  // Weighted Analyst Price Targets & Generic Market Confidence Engine
+  getWeightedAnalysis: (symbol: string, params?: WeightedTargetParams) => {
+    const qs = new URLSearchParams();
+    if (params?.windowDays !== undefined) qs.set('windowDays', String(params.windowDays));
+    if (params?.alpha !== undefined) qs.set('alpha', String(params.alpha));
+    if (params?.minForecasts !== undefined) qs.set('minForecasts', String(params.minForecasts));
+    if (params?.aggregation) qs.set('aggregation', params.aggregation);
+    if (params?.winsorizeOutliers === false) qs.set('winsorize', '0');
+    if (params?.earningsStalenessPenalty === false) qs.set('earningsPenalty', '0');
+    const query = qs.toString();
+    return apiFetch<{
+      analysis: WeightedAnalysisResult;
+      snapshots: StockConsensusSnapshotRecord[];
+      storage: WatchlistStorageInfo;
+      dataSource: string;
+    }>(
+      `/api/equities/${encodeURIComponent(symbol)}/weighted-analysis${query ? `?${query}` : ''}`
+    );
+  },
+
+  syncWeightedAnalysis: (symbol: string) =>
+    apiFetch<{
+      synced: boolean;
+      analysis: WeightedAnalysisResult;
+      snapshots: StockConsensusSnapshotRecord[];
+      storage: WatchlistStorageInfo;
+      dataSource: string;
+    }>(`/api/equities/${encodeURIComponent(symbol)}/weighted-analysis/sync`, {
+      method: 'POST',
+    }),
 };
 
 export interface ClientUser {

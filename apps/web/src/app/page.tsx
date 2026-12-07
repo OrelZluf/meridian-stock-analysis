@@ -20,6 +20,7 @@ import {
   translateWatchlistCategory,
 } from '@/lib/i18n';
 import { SpreadGauge } from '@/components/SpreadGauge';
+import { WeightedAnalystEngine } from '@/components/WeightedAnalystEngine';
 import { PriceChart } from '@/components/PriceChart';
 import { TechnicalModule } from '@/components/TechnicalModule';
 import { FundamentalModule } from '@/components/FundamentalModule';
@@ -315,6 +316,8 @@ function TerminalView() {
         consensus={merged.consensus}
         spread={merged.spread}
       />
+
+      <WeightedAnalystEngine equity={merged} />
 
       <PriceChart
         symbol={merged.symbol}
