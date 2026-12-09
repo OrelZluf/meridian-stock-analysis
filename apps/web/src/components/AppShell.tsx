@@ -20,6 +20,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { api } from '@/lib/api';
 import { useAuth } from './AuthProvider';
 import { useLiveFeed } from './LiveFeedProvider';
 import { useLanguage } from './LanguageProvider';
@@ -52,6 +53,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [remoteMatches, setRemoteMatches] = useState<
+    Array<{ symbol: string; name: string; exchange: string; sector: string }>
+  >([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedWatchlistId, setSelectedWatchlistId] = useState<string>('');
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -63,6 +67,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       setSelectedWatchlistId(watchlists[0].id);
     }
   }, [watchlists, selectedWatchlistId]);
+
+  // Live Yahoo Finance autocomplete for company names & tickers outside the default 20
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) {
+      setRemoteMatches([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void api
+        .searchTickers(trimmed)
+        .then((res) => {
+          if (!cancelled) setRemoteMatches(res.results ?? []);
+        })
+        .catch(() => {
+          if (!cancelled) setRemoteMatches([]);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -116,13 +144,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       .slice(0, 8);
   }, [equities, query]);
 
+  const extraRemoteMatches = useMemo(() => {
+    const localSyms = new Set(searchMatches.map((e) => e.symbol));
+    return remoteMatches.filter((r) => !localSyms.has(r.symbol)).slice(0, 6);
+  }, [remoteMatches, searchMatches]);
+
   const rawTypedTicker = useMemo(() => {
     const cleaned = query.trim().toUpperCase();
-    if (/^[A-Z][A-Z0-9.-]{0,6}$/.test(cleaned) && !equitiesBySymbol[cleaned]) {
+    if (
+      /^[A-Z][A-Z0-9.-]{0,6}$/.test(cleaned) &&
+      !equitiesBySymbol[cleaned] &&
+      !extraRemoteMatches.some((r) => r.symbol === cleaned)
+    ) {
       return cleaned;
     }
     return null;
-  }, [query, equitiesBySymbol]);
+  }, [query, equitiesBySymbol, extraRemoteMatches]);
 
   const activeWatchlist = useMemo(
     () => watchlists.find((w) => w.id === selectedWatchlistId) ?? watchlists[0],
@@ -156,6 +193,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
     if (searchMatches.length > 0) {
       jumpToSymbol(searchMatches[0].symbol);
+      return;
+    }
+    if (extraRemoteMatches.length > 0) {
+      jumpToSymbol(extraRemoteMatches[0].symbol);
       return;
     }
     if (rawTypedTicker) {
@@ -260,7 +301,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const renderSearchDropdown = () =>
     searchOpen && (
       <div className="search-dropdown" role="listbox">
-        {searchMatches.length === 0 && !rawTypedTicker ? (
+        {searchMatches.length === 0 && extraRemoteMatches.length === 0 && !rawTypedTicker ? (
           <div style={{ padding: '12px', color: 'var(--text-muted)' }}>
             {t('noMatches')}
           </div>
@@ -306,6 +347,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     {formatSignedPct(eq.spread.meanSpreadPct, 1)} {t('vsTgt')}
                   </div>
                 </div>
+              </button>
+            ))}
+            {extraRemoteMatches.map((rm) => (
+              <button
+                key={`remote-${rm.symbol}`}
+                type="button"
+                className="search-item"
+                data-symbol={rm.symbol}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => jumpToSymbol(rm.symbol)}
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span className="mono text-info" style={{ fontWeight: 700 }}>
+                      {rm.symbol}
+                    </span>
+                    <span className="text-secondary" style={{ fontSize: 11.5 }}>
+                      {rm.name}
+                    </span>
+                  </div>
+                  <div className="text-muted" style={{ fontSize: 10.5 }}>
+                    {rm.exchange} · {rm.sector}
+                  </div>
+                </div>
+                <span className="pill pill-info mono">LIVE</span>
               </button>
             ))}
             {rawTypedTicker && (

@@ -1020,8 +1020,33 @@ export async function getWeightedAnalysisForEquity(
   storage: StorageInfo;
   dataSource: string;
 }> {
-  const syncInfo = await syncAndEvaluateSymbolAnalysts(equity, forceSync);
   const repo = getAnalystConfidenceRepository();
+  let shouldSync = forceSync;
+
+  if (!shouldSync) {
+    const existingForecasts = await repo.getActiveForecastsForSymbol(equity.symbol);
+    if (existingForecasts.length === 0) {
+      shouldSync = true;
+    } else {
+      // Auto-resync if live Wall Street targetMean moved >2% away from stored simple average
+      const storedAvg =
+        existingForecasts.reduce((sum, f) => sum + f.priceTarget, 0) / existingForecasts.length;
+      const liveMean = equity.consensus.targetMean;
+      if (liveMean > 0 && Math.abs(storedAvg - liveMean) / liveMean > 0.02) {
+        shouldSync = true;
+      } else {
+        // Also resync if latest snapshot is from a previous UTC day (>24h stale)
+        const snaps = await repo.getSnapshotsForSymbol(equity.symbol, 30);
+        const todayKey = new Date().toISOString().slice(0, 10);
+        const latestDate = snaps[snaps.length - 1]?.snapshotDate;
+        if (!latestDate || latestDate < todayKey) {
+          shouldSync = true;
+        }
+      }
+    }
+  }
+
+  const syncInfo = await syncAndEvaluateSymbolAnalysts(equity, shouldSync);
 
   const [activeForecasts, snapshots] = await Promise.all([
     repo.getActiveForecastsForSymbol(equity.symbol),

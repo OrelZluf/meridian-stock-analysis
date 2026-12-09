@@ -268,6 +268,16 @@ export const api = {
     }>(`/api/equities/${encodeURIComponent(symbol)}/weighted-analysis/sync`, {
       method: 'POST',
     }),
+
+  searchTickers: (q: string) =>
+    apiFetch<{
+      results: Array<{
+        symbol: string;
+        name: string;
+        exchange: string;
+        sector: string;
+      }>;
+    }>(`/api/search?q=${encodeURIComponent(q)}`),
 };
 
 export interface ClientUser {

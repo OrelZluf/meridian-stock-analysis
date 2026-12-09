@@ -15,7 +15,10 @@ import {
 // Singleton yahoo-finance2 client (handles crumb/cookie automatically)
 const yf =
   typeof YahooFinance === 'function'
-    ? new YahooFinance({ suppressNotices: ['yahooSurvey'] })
+    ? new YahooFinance({
+        suppressNotices: ['yahooSurvey'],
+        validation: { logErrors: false },
+      })
     : (YahooFinance as unknown as InstanceType<typeof YahooFinance>);
 
 export interface LiveQuoteSnapshot {
@@ -258,7 +261,10 @@ export async function fetchLiveBatchQuotes(
   if (symbols.length === 0) return result;
 
   try {
-    const rawQuotes = (await yf.quote(symbols)) as Record<string, unknown>[];
+    const rawQuotes = (await yf.quote(symbols, {}, { validateResult: false })) as Record<
+      string,
+      unknown
+    >[];
     const list = Array.isArray(rawQuotes) ? rawQuotes : [rawQuotes];
 
     for (const q of list) {
@@ -340,10 +346,14 @@ async function fetchCandlesForTimeframe(
   const interval = timeframe === '1D' ? '1d' : timeframe;
 
   try {
-    const chart = await yf.chart(symbol, {
-      period1: new Date(now - lookbackMs),
-      interval: interval as '15m' | '1h' | '1d',
-    });
+    const chart = (await yf.chart(
+      symbol,
+      {
+        period1: new Date(now - lookbackMs),
+        interval: interval as '15m' | '1h' | '1d',
+      },
+      { validateResult: false }
+    )) as { quotes?: Array<{ date: Date | string; open?: number; high?: number; low?: number; close?: number; volume?: number }> };
 
     const bars: OHLCVBar[] = [];
     for (const q of chart.quotes ?? []) {
@@ -384,29 +394,35 @@ export async function fetchLiveEquityAnalytics(
 
   try {
     const [summary, bars1D, bars1h, bars15m] = await Promise.all([
-      yf.quoteSummary(sym, {
-        modules: [
-          'price',
-          'financialData',
-          'recommendationTrend',
-          'upgradeDowngradeHistory',
-          'defaultKeyStatistics',
-          'summaryDetail',
-          'earningsHistory',
-          'calendarEvents',
-          'assetProfile',
-        ],
-      }),
+      yf.quoteSummary(
+        sym,
+        {
+          modules: [
+            'price',
+            'financialData',
+            'recommendationTrend',
+            'upgradeDowngradeHistory',
+            'defaultKeyStatistics',
+            'summaryDetail',
+            'earningsHistory',
+            'calendarEvents',
+            'assetProfile',
+          ],
+        },
+        { validateResult: false }
+      ),
       fetchCandlesForTimeframe(sym, '1D'),
       fetchCandlesForTimeframe(sym, '1h'),
       fetchCandlesForTimeframe(sym, '15m'),
     ]);
 
-    const priceMod = summary.price;
-    const fin = summary.financialData;
-    const stats = summary.defaultKeyStatistics;
-    const detail = summary.summaryDetail;
-    const profile = summary.assetProfile;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const summaryObj = summary as any;
+    const priceMod = summaryObj?.price;
+    const fin = summaryObj?.financialData;
+    const stats = summaryObj?.defaultKeyStatistics;
+    const detail = summaryObj?.summaryDetail;
+    const profile = summaryObj?.assetProfile;
 
     const lastPrice =
       finiteOrNull(priceMod?.regularMarketPrice) ??
@@ -508,7 +524,7 @@ export async function fetchLiveEquityAnalytics(
       finiteOr(fin?.targetHighPrice, Math.max(lastPrice * 1.15, targetMean * 1.25))
     );
 
-    const trendEntry = summary.recommendationTrend?.trend?.[0];
+    const trendEntry = summaryObj?.recommendationTrend?.trend?.[0];
     const distribution: RatingDistribution = trendEntry
       ? {
           strongBuy: trendEntry.strongBuy ?? 0,
@@ -551,8 +567,8 @@ export async function fetchLiveEquityAnalytics(
           : 3.0;
 
     // Map real Wall Street upgrades/downgrades
-    const rawHistory = (summary.upgradeDowngradeHistory?.history ?? []).slice(0, 10);
-    const revisions: AnalystRevision[] = rawHistory.map((item, idx) => {
+    const rawHistory: unknown[] = (summaryObj?.upgradeDowngradeHistory?.history ?? []).slice(0, 10);
+    const revisions: AnalystRevision[] = rawHistory.map((item: unknown, idx: number) => {
       const rec = item as Record<string, unknown>;
       const prevT =
         typeof rec.priorPriceTarget === 'number' && rec.priorPriceTarget > 0
@@ -633,9 +649,9 @@ export async function fetchLiveEquityAnalytics(
     const grossMarginPct = round2(finiteOr(fin?.grossMargins, 0) * 100);
     const operatingMarginPct = round2(finiteOr(fin?.operatingMargins, 0) * 100);
 
-    const histArr = summary.earningsHistory?.history ?? [];
+    const histArr = summaryObj?.earningsHistory?.history ?? [];
     const lastEarn = histArr[histArr.length - 1];
-    const nextEarnDateObj = summary.calendarEvents?.earnings?.earningsDate?.[0];
+    const nextEarnDateObj = summaryObj?.calendarEvents?.earnings?.earningsDate?.[0];
     const nextEarningsDate =
       nextEarnDateObj instanceof Date
         ? nextEarnDateObj.toISOString().slice(0, 10)
@@ -769,10 +785,15 @@ export async function fetchLiveBatchConsensus(
   const settled = await Promise.allSettled(
     symbols.map(async (rawSym) => {
       const sym = rawSym.toUpperCase();
-      const summary = await yf.quoteSummary(sym, {
-        modules: ['financialData', 'recommendationTrend'],
-      });
-      const fin = summary.financialData;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const summary = (await yf.quoteSummary(
+        sym,
+        {
+          modules: ['financialData', 'recommendationTrend'],
+        },
+        { validateResult: false }
+      )) as any;
+      const fin = summary?.financialData;
       const targetMean = finiteOrNull(fin?.targetMeanPrice);
       if (targetMean === null || targetMean <= 0) return null;
 
@@ -780,7 +801,7 @@ export async function fetchLiveBatchConsensus(
       const targetLow = round2(finiteOr(fin?.targetLowPrice, targetMean * 0.8));
       const targetHigh = round2(finiteOr(fin?.targetHighPrice, targetMean * 1.2));
 
-      const trendEntry = summary.recommendationTrend?.trend?.[0];
+      const trendEntry = summary?.recommendationTrend?.trend?.[0];
       const distribution: RatingDistribution = trendEntry
         ? {
             strongBuy: trendEntry.strongBuy ?? 0,
@@ -838,6 +859,44 @@ export async function fetchLiveBatchConsensus(
     }
   }
   return map;
+}
+
+/**
+ * Live equity search via Yahoo Finance so users can search ANY company name (e.g. "Intel", "Mastercard") or ticker.
+ */
+export async function searchLiveTickers(
+  query: string
+): Promise<Array<{ symbol: string; name: string; exchange: string; sector: string }>> {
+  const clean = query.trim();
+  if (!clean) return [];
+  try {
+    const res = (await yf.search(
+      clean,
+      { quotesCount: 10, newsCount: 0 },
+      { validateResult: false }
+    )) as { quotes?: Array<Record<string, unknown>> };
+    const quotes = Array.isArray(res?.quotes) ? res.quotes : [];
+    const seen = new Set<string>();
+    const out: Array<{ symbol: string; name: string; exchange: string; sector: string }> = [];
+    for (const q of quotes) {
+      const sym = typeof q.symbol === 'string' ? q.symbol.trim().toUpperCase() : '';
+      const qType = String(q.quoteType ?? '').toUpperCase();
+      if (!sym || seen.has(sym)) continue;
+      if (qType && qType !== 'EQUITY' && qType !== 'ETF') continue;
+      if (!/^[A-Z0-9.-]{1,10}$/.test(sym)) continue;
+      seen.add(sym);
+      out.push({
+        symbol: sym,
+        name: String(q.longname ?? q.shortname ?? sym),
+        exchange: String(q.exchDisp ?? q.exchange ?? 'US'),
+        sector: String(q.sectorDisp ?? q.sector ?? 'Equities'),
+      });
+      if (out.length >= 8) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 /**
