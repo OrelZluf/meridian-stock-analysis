@@ -549,6 +549,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   )}
                 </span>
                 <span
+                  className="hide-mobile"
                   style={{
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -561,7 +562,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 id="topbar-logout-btn"
-                className="alert-btn hide-mobile"
+                className="alert-btn"
                 onClick={() => {
                   void logout().then(() => window.location.assign('/login'));
                 }}
