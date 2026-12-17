@@ -17,8 +17,20 @@ test.describe('10 · Mobile Touch Dual-Vector Radar, Bottom Sheet Calibration & 
     await page.waitForURL(/\/radar/);
 
     await expect(page.locator('#market-breadth-banner')).toBeVisible();
+    await expect(page.locator('#radar-cron-badge')).toBeVisible();
+    await expect(page.locator('#radar-results-count')).toContainText(/Showing 50 of 5\d\d/);
     await expect(page.locator('#radar-mobile-cards .radar-mobile-card').first()).toBeVisible();
     await assertNoHorizontalOverflow(page, 'Mobile Radar initial');
+
+    // Filter 500+ list on mobile & switch universe to NDX100 and back
+    await page.locator('#radar-search-input').fill('COST');
+    await expect(page.locator('#radar-mobile-cards .radar-mobile-card').first()).toContainText('COST');
+    await page.locator('#radar-search-input').fill('');
+    await page.selectOption('#radar-universe-select', 'NDX100');
+    await expect(page.locator('#radar-results-count')).toContainText(/Showing 50 of 1\d\d/);
+    await assertNoHorizontalOverflow(page, 'Mobile Radar NDX100');
+    await page.selectOption('#radar-universe-select', 'SP500_NDX100');
+    await expect(page.locator('#radar-results-count')).toContainText(/Showing 50 of 5\d\d/);
 
     // Switch to Short Vector on touch screen
     await page.locator('#radar-tab-short').tap();
@@ -69,6 +81,7 @@ test.describe('10 · Mobile Touch Dual-Vector Radar, Bottom Sheet Calibration & 
     await page.waitForURL(/\/portfolio/);
 
     await expect(page.locator('#portfolio-premium-bar')).toBeVisible();
+    await expect(page.locator('#btn-toggle-premium-tier')).toBeEnabled();
     await assertNoHorizontalOverflow(page, 'Mobile Portfolio initial');
 
     const tierText = await page.locator('#portfolio-tier-badge').textContent();

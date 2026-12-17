@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
   Activity,
@@ -92,13 +92,18 @@ function PortfolioContent() {
   const [editShares, setEditShares] = useState('');
   const [editAvgCost, setEditAvgCost] = useState('');
 
+  const entitlementSeqRef = useRef(0);
+
   const loadPortfolio = useCallback(async () => {
+    const reqSeq = entitlementSeqRef.current;
     try {
       const res = await api.getPortfolio();
       setPositions(res.positions);
       setSummary(res.summary);
       if (res.portfolioRisk) setPortfolioRisk(res.portfolioRisk);
-      if (res.entitlement) setEntitlement(res.entitlement);
+      if (res.entitlement && entitlementSeqRef.current === reqSeq) {
+        setEntitlement(res.entitlement);
+      }
       if (res.storage) setStorage(res.storage);
     } catch (err) {
       console.error('[Meridian] Failed to load portfolio:', err);
@@ -231,6 +236,7 @@ function PortfolioContent() {
   };
 
   const handleTogglePremiumTier = async () => {
+    entitlementSeqRef.current += 1;
     const isCurrentlyPremium = entitlement?.subscriptionTier === 'PREMIUM';
     const nextTier = isCurrentlyPremium ? 'FREE' : 'PREMIUM';
     const res = await api.updateNotificationPreferences({
@@ -379,6 +385,7 @@ function PortfolioContent() {
               type="button"
               id="btn-toggle-premium-tier"
               className={`btn btn-sm ${isPremium ? '' : 'btn-primary'}`}
+              disabled={loading || !entitlement}
               onClick={() => void handleTogglePremiumTier()}
             >
               <Crown size={12} /> {isPremium ? t('premiumDowngradeBtn') : t('premiumUpgradeBtn')}

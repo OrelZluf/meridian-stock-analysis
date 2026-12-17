@@ -300,19 +300,42 @@ export const api = {
       }
     ),
 
-  // Daily Dual-Vector Scanner & Radar
+  // Daily Dual-Vector Scanner & Radar (500+ S&P 500 & Nasdaq 100)
   getScannerLatest: (params?: {
     vector?: 'LONG' | 'SHORT' | 'WATCHLIST';
     timeframe?: ScannerHorizon;
+    universe?: 'SP500_NDX100' | 'SP500' | 'NDX100';
     refresh?: boolean;
   }) => {
     const qs = new URLSearchParams();
     if (params?.vector) qs.set('vector', params.vector);
     if (params?.timeframe) qs.set('timeframe', params.timeframe);
+    if (params?.universe) qs.set('universe', params.universe);
     if (params?.refresh) qs.set('refresh', '1');
     const q = qs.toString();
     return apiFetch<ClientScannerResponse>(`/api/scanner/latest${q ? `?${q}` : ''}`);
   },
+
+  getScannerTickerDetail: (
+    ticker: string,
+    vector: VectorType = 'LONG',
+    timeframe: ScannerHorizon = 'daily'
+  ) =>
+    apiFetch<{ result: DailyScanResult; liveHydrated: boolean }>(
+      `/api/scanner/ticker/${encodeURIComponent(ticker)}?vector=${vector}&timeframe=${timeframe}`
+    ),
+
+  runNightlyBatchCron: (deepConsensusLimit = 30) =>
+    apiFetch<{
+      ok: boolean;
+      schedule: string;
+      run: ClientScannerRunMeta;
+      liveQuotesCount: number;
+      storage: WatchlistStorageInfo;
+    }>('/api/cron/daily-scan', {
+      method: 'POST',
+      body: JSON.stringify({ deepConsensusLimit }),
+    }),
 
   triggerScannerRun: (horizon: ScannerHorizon = 'daily') =>
     apiFetch<ClientScannerResponse>('/api/scanner/latest', {
@@ -455,6 +478,8 @@ export interface ClientScannerResponse {
   shortResults: DailyScanResult[];
   watchlistResults: DailyScanResult[];
   storage?: WatchlistStorageInfo;
+  cronSchedule?: string;
+  liveQuotesCount?: number;
 }
 
 export interface ClientUserEntitlement {

@@ -1010,3 +1010,123 @@ export async function fetchLiveTickerNews(
 export async function fetchDailyAdjustedCandles(symbol: string): Promise<OHLCVBar[]> {
   return fetchCandlesForTimeframe(symbol.trim().toUpperCase(), '1D');
 }
+
+export interface UniverseQuoteSnapshot {
+  symbol: string;
+  name: string;
+  price: number;
+  previousClose: number;
+  changePct: number;
+  volume: number;
+  avgVolume: number;
+  marketCapB: number;
+  ma50: number;
+  ma200: number;
+  high52w: number;
+  low52w: number;
+  dayHigh: number;
+  dayLow: number;
+  earningsDate: string | null;
+  forwardPE: number | null;
+  trailingPE: number | null;
+}
+
+/**
+ * Fetches live Yahoo Finance quotes + MA50/MA200/52w High-Low/Earnings for 500+ symbols
+ * in polite batches of 80 (concurrency 2) to stay fast (~3-5s) without triggering 429 limits.
+ */
+export async function fetchLiveUniverseQuotesBatch(
+  symbols: string[]
+): Promise<Map<string, UniverseQuoteSnapshot>> {
+  const out = new Map<string, UniverseQuoteSnapshot>();
+  const unique = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
+  if (unique.length === 0) return out;
+
+  const CHUNK_SIZE = 80;
+  const chunks: string[][] = [];
+  for (let i = 0; i < unique.length; i += CHUNK_SIZE) {
+    chunks.push(unique.slice(i, i + CHUNK_SIZE));
+  }
+
+  const processChunk = async (chunk: string[]) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const raw = (await yf.quote(chunk, {}, { validateResult: false })) as any;
+        const rows: Array<Record<string, unknown>> = Array.isArray(raw) ? raw : raw ? [raw] : [];
+        for (const q of rows) {
+          const sym = String(q.symbol ?? '').trim().toUpperCase();
+          const price = finiteOrNull(q.regularMarketPrice);
+          if (!sym || price === null || price <= 0) continue;
+
+          const prevClose = finiteOr(q.regularMarketPreviousClose, price);
+          const changePct = round2(
+            finiteOr(
+              q.regularMarketChangePercent,
+              prevClose > 0 ? ((price - prevClose) / prevClose) * 100 : 0
+            )
+          );
+          const volume = Math.max(0, Math.round(finiteOr(q.regularMarketVolume, 0)));
+          const avgVolume = Math.max(
+            volume,
+            Math.round(finiteOr(q.averageDailyVolume3Month ?? q.averageDailyVolume10Day, 1_000_000))
+          );
+          const mktCapRaw = finiteOr(q.marketCap, 0);
+          const marketCapB = mktCapRaw > 0 ? round2(mktCapRaw / 1e9) : 0;
+          const ma50 = round2(finiteOr(q.fiftyDayAverage, price));
+          const ma200 = round2(finiteOr(q.twoHundredDayAverage, ma50));
+          const high52w = round2(finiteOr(q.fiftyTwoWeekHigh, Math.max(price, ma50, ma200)));
+          const low52w = round2(finiteOr(q.fiftyTwoWeekLow, Math.min(price, ma50, ma200)));
+          const dayHigh = round2(finiteOr(q.regularMarketDayHigh, price * 1.01));
+          const dayLow = round2(finiteOr(q.regularMarketDayLow, price * 0.99));
+
+          let earningsDate: string | null = null;
+          const rawEarn = q.earningsTimestamp ?? q.earningsTimestampStart;
+          if (rawEarn instanceof Date) {
+            earningsDate = rawEarn.toISOString().slice(0, 10);
+          } else if (typeof rawEarn === 'number' && Number.isFinite(rawEarn) && rawEarn > 0) {
+            earningsDate = new Date(rawEarn > 1e12 ? rawEarn : rawEarn * 1000)
+              .toISOString()
+              .slice(0, 10);
+          }
+
+          out.set(sym, {
+            symbol: sym,
+            name: String(q.shortName ?? q.longName ?? sym),
+            price: round2(price),
+            previousClose: round2(prevClose),
+            changePct,
+            volume,
+            avgVolume,
+            marketCapB,
+            ma50,
+            ma200,
+            high52w,
+            low52w,
+            dayHigh,
+            dayLow,
+            earningsDate,
+            forwardPE: finiteOrNull(q.forwardPE),
+            trailingPE: finiteOrNull(q.trailingPE),
+          });
+        }
+        return;
+      } catch {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 350));
+        }
+      }
+    }
+  };
+
+  // Run chunks with polite concurrency = 2
+  for (let i = 0; i < chunks.length; i += 2) {
+    const pair = chunks.slice(i, i + 2);
+    await Promise.all(pair.map((ch) => processChunk(ch)));
+    if (i + 2 < chunks.length) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+
+  return out;
+}

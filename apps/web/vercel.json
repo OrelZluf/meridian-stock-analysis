@@ -2,5 +2,11 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
   "installCommand": "cd ../.. && npm install",
-  "buildCommand": "npx tsc -p ../../packages/core/tsconfig.json && next build"
+  "buildCommand": "npx tsc -p ../../packages/core/tsconfig.json && next build",
+  "crons": [
+    {
+      "path": "/api/cron/daily-scan",
+      "schedule": "30 21 * * 1-5"
+    }
+  ]
 }

@@ -7,3 +7,4 @@ export * from './dataset.js';
 export * from './weightedTargets.js';
 export * from './dailyScanner.js';
 export * from './riskEngine.js';
+export * from './universe.js';

@@ -34,6 +34,8 @@ import {
   calculateDynamicStop,
   computePearsonCorrelation,
   analyzePortfolioRisk,
+  SP500_NDX100_UNIVERSE,
+  getUniverseByType,
 } from './index.js';
 
 test('Spread (%) formula computes exact upside, fair value, overvalued, and edge cases', () => {
@@ -697,4 +699,21 @@ test('Portfolio Risk Engine detects Sector Concentration (>30% cap) and 60-day P
   assert.equal(analysis.correlationWarnings.length, 1);
   assert.equal(analysis.correlationWarnings[0].isHighRisk, true);
 });
+
+test('547-Stock S&P 500 + Nasdaq 100 Universe Registry covers >=500 unique tickers, 11 GICS sectors, and >=100 NDX100', () => {
+  assert.ok(
+    SP500_NDX100_UNIVERSE.length >= 500,
+    `Expected >= 500 tickers, got ${SP500_NDX100_UNIVERSE.length}`
+  );
+  const uniqueSymbols = new Set(SP500_NDX100_UNIVERSE.map((c) => c.symbol));
+  assert.equal(uniqueSymbols.size, SP500_NDX100_UNIVERSE.length);
+
+  const sectors = new Set(SP500_NDX100_UNIVERSE.map((c) => c.sector));
+  assert.equal(sectors.size, 11, `Expected all 11 GICS sectors, got ${sectors.size}`);
+
+  const ndx = getUniverseByType('NDX100');
+  assert.ok(ndx.length >= 100 && ndx.length < 150, `Expected 100-149 NDX100 tickers, got ${ndx.length}`);
+  assert.ok(uniqueSymbols.has('NVDA') && uniqueSymbols.has('COST') && uniqueSymbols.has('JPM'));
+});
+
 

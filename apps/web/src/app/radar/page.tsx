@@ -89,6 +89,7 @@ function RadarContent() {
 
   const [vectorTab, setVectorTab] = useState<RadarTab>(initialVec);
   const [horizon, setHorizon] = useState<ScannerHorizon>(initialHorizon);
+  const [universeType, setUniverseType] = useState<'SP500_NDX100' | 'NDX100'>('SP500_NDX100');
   const [runMeta, setRunMeta] = useState<ClientScannerRunMeta | null>(null);
   const [config, setConfig] = useState<ScannerUserConfig | null>(null);
   const [breadth, setBreadth] = useState<MarketBreadthSnapshot | null>(null);
@@ -96,13 +97,19 @@ function RadarContent() {
   const [shortResults, setShortResults] = useState<DailyScanResult[]>([]);
   const [watchlistResults, setWatchlistResults] = useState<DailyScanResult[]>([]);
   const [storage, setStorage] = useState<WatchlistStorageInfo | null>(null);
+  const [cronSchedule, setCronSchedule] = useState<string>('30 21 * * 1-5 (23:30 IL)');
+  const [liveQuotesCount, setLiveQuotesCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
+  const [batchRunning, setBatchRunning] = useState(false);
   const [simulating, setSimulating] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   const [configToast, setConfigToast] = useState<string | null>(null);
   const [onlyPassedGates, setOnlyPassedGates] = useState(false);
   const [recFilter, setRecFilter] = useState<'ALL' | 'BUY' | 'HOLD' | 'SELL'>('ALL');
   const [sectorFilter, setSectorFilter] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'score' | 'gap' | 'rsi' | 'atr' | 'mcap'>('score');
+  const [visibleCount, setVisibleCount] = useState<number>(50);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<DailyScanResult | null>(null);
   const [drawerInitialTab, setDrawerInitialTab] = useState<DrawerTab>(deepTab);
@@ -110,6 +117,26 @@ function RadarContent() {
   // Portfolio urgent actions strip (Tier 1 Macro Command)
   const [urgentPositions, setUrgentPositions] = useState<ClientPortfolioPosition[]>([]);
   const [upgradingStopId, setUpgradingStopId] = useState<string | null>(null);
+
+  const openDrawerForItem = useCallback(
+    (row: DailyScanResult, tab: DrawerTab = 'overview') => {
+      setDrawerInitialTab(tab);
+      setSelectedItem(row);
+      if (row.chart30d.length < 15 || row.instFlowSummary.dailySeries.length < 10) {
+        void api
+          .getScannerTickerDetail(row.ticker, row.vectorType, horizon)
+          .then((res) => {
+            if (res.result) {
+              setSelectedItem((cur) =>
+                cur && cur.ticker === res.result.ticker ? res.result : cur
+              );
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [horizon]
+  );
 
   const loadPortfolioUrgent = useCallback(async () => {
     try {
@@ -129,11 +156,16 @@ function RadarContent() {
   }, []);
 
   const loadScan = useCallback(
-    async (refresh = false, targetHorizon: ScannerHorizon = horizon) => {
+    async (
+      refresh = false,
+      targetHorizon: ScannerHorizon = horizon,
+      targetUniverse: 'SP500_NDX100' | 'NDX100' = universeType
+    ) => {
       setLoading(true);
       try {
         const res = await api.getScannerLatest({
           timeframe: targetHorizon,
+          universe: targetUniverse,
           refresh,
         });
         setRunMeta(res.run);
@@ -143,13 +175,14 @@ function RadarContent() {
         setShortResults(res.shortResults);
         setWatchlistResults(res.watchlistResults);
         if (res.storage) setStorage(res.storage);
+        if (res.cronSchedule) setCronSchedule(res.cronSchedule);
+        if (typeof res.liveQuotesCount === 'number') setLiveQuotesCount(res.liveQuotesCount);
 
         if (deepTicker) {
           const all = [...res.longResults, ...res.shortResults];
           const found = all.find((x) => x.ticker === deepTicker);
           if (found) {
-            setSelectedItem(found);
-            setDrawerInitialTab(deepTab);
+            openDrawerForItem(found, deepTab);
           }
         }
       } catch (err) {
@@ -158,13 +191,23 @@ function RadarContent() {
         setLoading(false);
       }
     },
-    [horizon, deepTicker, deepTab]
+    [horizon, universeType, deepTicker, deepTab, openDrawerForItem]
   );
 
+  const handleRunFullBatch = async () => {
+    setBatchRunning(true);
+    try {
+      await api.runNightlyBatchCron(30);
+      await loadScan(false, horizon, universeType);
+    } finally {
+      setBatchRunning(false);
+    }
+  };
+
   useEffect(() => {
-    void loadScan(false, horizon);
+    void loadScan(false, horizon, universeType);
     void loadPortfolioUrgent();
-  }, [loadScan, loadPortfolioUrgent, horizon]);
+  }, [loadScan, loadPortfolioUrgent, horizon, universeType]);
 
   // Live What-If simulation whenever user adjusts weights/gates/confirmation settings
   const runWhatIf = useCallback(
@@ -292,8 +335,35 @@ function RadarContent() {
     if (sectorFilter) {
       rows = rows.filter((r) => r.sector === sectorFilter);
     }
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter(
+        (r) =>
+          r.ticker.toLowerCase().includes(q) ||
+          r.name.toLowerCase().includes(q) ||
+          r.sector.toLowerCase().includes(q)
+      );
+    }
+    if (sortBy !== 'score') {
+      rows = [...rows].sort((a, b) => {
+        if (sortBy === 'gap') return b.targetGapPct - a.targetGapPct;
+        if (sortBy === 'rsi') return a.rsi14 - b.rsi14;
+        if (sortBy === 'atr') return a.atr14Pct - b.atr14Pct;
+        if (sortBy === 'mcap') return b.marketCapB - a.marketCapB;
+        return b.finalScore - a.finalScore;
+      });
+    }
     return rows;
-  }, [activeRawList, onlyPassedGates, vectorTab, recFilter, sectorFilter]);
+  }, [activeRawList, onlyPassedGates, vectorTab, recFilter, sectorFilter, searchQuery, sortBy]);
+
+  const paginatedRows = useMemo(
+    () => displayedRows.slice(0, visibleCount),
+    [displayedRows, visibleCount]
+  );
+
+  useEffect(() => {
+    setVisibleCount(50);
+  }, [vectorTab, recFilter, sectorFilter, searchQuery, sortBy, universeType]);
 
   // Market Breadth 30d A/D Line SVG sparkline
   const adSparkPath = useMemo(() => {
@@ -652,6 +722,14 @@ function RadarContent() {
                     <Database size={11} /> {storage.label}
                   </span>
                 )}
+                <span id="radar-cron-badge" className="pill pill-up mono" style={{ fontSize: 10.5 }}>
+                  Auto Cron · {cronSchedule}
+                </span>
+                {liveQuotesCount > 0 && (
+                  <span className="pill pill-info mono" style={{ fontSize: 10.5 }}>
+                    {liveQuotesCount} live quotes
+                  </span>
+                )}
               </div>
               <p className="text-muted" style={{ fontSize: 12.5, margin: '4px 0 0' }}>
                 {t('radarSubtitle')}
@@ -659,6 +737,17 @@ function RadarContent() {
             </div>
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <select
+                id="radar-universe-select"
+                aria-label="Universe Index"
+                value={universeType}
+                onChange={(e) => setUniverseType(e.target.value as 'SP500_NDX100' | 'NDX100')}
+                className="radar-select"
+              >
+                <option value="SP500_NDX100">S&amp;P 500 + NDX 100 (500+)</option>
+                <option value="NDX100">Nasdaq 100 (~103)</option>
+              </select>
+
               {/* Horizon Selector */}
               <div className="chip-row" role="group" aria-label="Scanner Horizon">
                 {(
@@ -684,10 +773,11 @@ function RadarContent() {
                 type="button"
                 id="btn-radar-run-scan"
                 className="btn btn-sm btn-primary"
-                disabled={loading}
-                onClick={() => void loadScan(true, horizon)}
+                disabled={loading || batchRunning}
+                onClick={() => void handleRunFullBatch()}
               >
-                <RefreshCw size={13} /> {loading ? t('radarScanning') : t('radarRunScanNow')}
+                <RefreshCw size={13} />{' '}
+                {batchRunning || loading ? t('radarScanning') : t('radarRunScanNow')}
               </button>
             </div>
           </div>
@@ -784,6 +874,15 @@ function RadarContent() {
         <section className="panel" style={{ minWidth: 0 }}>
           <div className="panel-header" style={{ flexWrap: 'wrap', gap: 8 }}>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <input
+                id="radar-search-input"
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={locale === 'he' ? 'סנן סימול / חברה...' : 'Filter ticker / company...'}
+                className="radar-input"
+                style={{ width: 155 }}
+              />
               {(['ALL', 'BUY', 'HOLD', 'SELL'] as const).map((r) => (
                 <button
                   key={r}
@@ -818,9 +917,24 @@ function RadarContent() {
                   </option>
                 ))}
               </select>
+              <select
+                id="radar-sort-select"
+                aria-label="Sort results"
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(e.target.value as 'score' | 'gap' | 'rsi' | 'atr' | 'mcap')
+                }
+                className="radar-select"
+              >
+                <option value="score">Sort: Score</option>
+                <option value="gap">Sort: Target Gap %</option>
+                <option value="rsi">Sort: RSI (Low→High)</option>
+                <option value="atr">Sort: ATR% (Low→High)</option>
+                <option value="mcap">Sort: Market Cap</option>
+              </select>
             </div>
-            <span className="mono text-muted" style={{ fontSize: 11.5 }}>
-              {displayedRows.length} results
+            <span className="mono text-muted" style={{ fontSize: 11.5 }} id="radar-results-count">
+              Showing {paginatedRows.length} of {displayedRows.length}
             </span>
           </div>
 
@@ -849,17 +963,14 @@ function RadarContent() {
                       </tr>
                     </thead>
                     <tbody>
-                      {displayedRows.map((row) => {
+                      {paginatedRows.map((row) => {
                         const act = getActionMeta(row);
                         return (
                           <tr
                             key={`${row.ticker}-${row.vectorType}`}
                             className="clickable"
                             data-radar-ticker={row.ticker}
-                            onClick={() => {
-                              setDrawerInitialTab('overview');
-                              setSelectedItem(row);
-                            }}
+                            onClick={() => openDrawerForItem(row, 'overview')}
                           >
                             <td>
                               <div style={{ fontWeight: 700 }} className="mono">
@@ -949,7 +1060,7 @@ function RadarContent() {
 
                 {/* MOBILE COMPACT STOCK CARDS (< 768px — ZERO HORIZONTAL SCROLL!) */}
                 <div className="show-mobile-only radar-mobile-cards" id="radar-mobile-cards">
-                  {displayedRows.map((row) => {
+                  {paginatedRows.map((row) => {
                     const act = getActionMeta(row);
                     return (
                       <button
@@ -957,10 +1068,7 @@ function RadarContent() {
                         type="button"
                         className="radar-mobile-card"
                         data-radar-card={row.ticker}
-                        onClick={() => {
-                          setDrawerInitialTab('overview');
-                          setSelectedItem(row);
-                        }}
+                        onClick={() => openDrawerForItem(row, 'overview')}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1010,6 +1118,40 @@ function RadarContent() {
                     );
                   })}
                 </div>
+
+                {/* Pagination / Load More Footer for 500+ Rows */}
+                {displayedRows.length > paginatedRows.length && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'center',
+                      gap: 10,
+                      padding: 12,
+                      borderTop: '1px solid var(--border-subtle)',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      id="radar-btn-load-more"
+                      className="btn btn-sm"
+                      style={{ minHeight: 38 }}
+                      onClick={() => setVisibleCount((c) => c + 50)}
+                    >
+                      {locale === 'he' ? 'טען עוד 50 מניות' : 'Load 50 More'} ({paginatedRows.length}/
+                      {displayedRows.length})
+                    </button>
+                    <button
+                      type="button"
+                      id="radar-btn-show-all"
+                      className="btn btn-sm btn-ghost"
+                      style={{ minHeight: 38 }}
+                      onClick={() => setVisibleCount(displayedRows.length)}
+                    >
+                      {locale === 'he' ? `הצג הכל (${displayedRows.length})` : `Show All (${displayedRows.length})`}
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </div>

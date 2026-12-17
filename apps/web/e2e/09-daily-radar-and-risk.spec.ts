@@ -7,10 +7,32 @@ test.describe('09 · Daily Dual-Vector Radar, Institutional Flow, Trailing Stop-
     const scanRes = await request.get('/api/scanner/latest?vector=LONG&timeframe=daily');
     expect(scanRes.status()).toBe(200);
     const scan = await scanRes.json();
-    expect(scan.longResults.length).toBeGreaterThanOrEqual(20);
-    expect(scan.shortResults.length).toBeGreaterThanOrEqual(20);
-    expect(scan.breadth.advancingCount + scan.breadth.decliningCount + scan.breadth.unchangedCount).toBeGreaterThanOrEqual(20);
+    expect(scan.longResults.length).toBeGreaterThanOrEqual(500);
+    expect(scan.shortResults.length).toBeGreaterThanOrEqual(500);
+    expect(scan.breadth.advancingCount + scan.breadth.decliningCount + scan.breadth.unchangedCount).toBeGreaterThanOrEqual(500);
     expect(['RISK_ON', 'NEUTRAL', 'RISK_OFF']).toContain(scan.breadth.breadthRegime);
+
+    // Nasdaq 100 universe subset filter
+    const ndxRes = await request.get('/api/scanner/latest?vector=LONG&timeframe=daily&universe=NDX100');
+    expect(ndxRes.status()).toBe(200);
+    const ndxScan = await ndxRes.json();
+    expect(ndxScan.longResults.length).toBeGreaterThanOrEqual(100);
+    expect(ndxScan.longResults.length).toBeLessThan(150);
+
+    // On-demand single-ticker deep live hydration for any of the 547 stocks (e.g. COST)
+    const detailRes = await request.get('/api/scanner/ticker/COST?vector=LONG');
+    expect(detailRes.status()).toBe(200);
+    const detailJson = await detailRes.json();
+    expect(detailJson.result.ticker).toBe('COST');
+    expect(detailJson.result.chart30d.length).toBeGreaterThanOrEqual(20);
+    expect(detailJson.result.instFlowSummary.dailySeries.length).toBeGreaterThanOrEqual(10);
+
+    // Nightly Batch Cron endpoint (fast mode with deep=0)
+    const cronRes = await request.get('/api/cron/daily-scan?deep=0');
+    expect(cronRes.status()).toBe(200);
+    const cronJson = await cronRes.json();
+    expect(cronJson.ok).toBe(true);
+    expect(cronJson.run.totalScanned).toBeGreaterThanOrEqual(500);
 
     // What-If Simulation endpoint
     const simRes = await request.post('/api/scanner/simulate', {
@@ -56,21 +78,36 @@ test.describe('09 · Daily Dual-Vector Radar, Institutional Flow, Trailing Stop-
     expect(gateRes.status()).toBe(403);
   });
 
-  test('42. Radar UI: Market Breadth Banner, Long/Short/Watchlist tabs, Live What-If 4-Weight Calibration & Save Config', async ({
+  test('42. Radar UI: 500+ Universe, Auto Cron Badge, Pagination, Search, Universe Switch & Live What-If Calibration', async ({
     page,
   }) => {
     await page.goto('/radar');
     await expect(page.locator('#market-breadth-banner')).toBeVisible();
     await expect(page.locator('#breadth-regime-badge')).toBeVisible();
+    await expect(page.locator('#radar-cron-badge')).toBeVisible();
     await expect(page.locator('#radar-results-table tbody tr').first()).toBeVisible();
 
-    const longCount = await page.locator('#radar-results-table tbody tr').count();
-    expect(longCount).toBeGreaterThanOrEqual(20);
+    // Verify 500+ total universe with 50-row initial pagination -> Load 50 more -> 100 rows
+    await expect(page.locator('#radar-results-count')).toContainText(/Showing 50 of 5\d\d/);
+    expect(await page.locator('#radar-results-table tbody tr').count()).toBe(50);
+    await page.click('#radar-btn-load-more');
+    expect(await page.locator('#radar-results-table tbody tr').count()).toBe(100);
+
+    // Search for a non-core S&P 500 stock (COST) and verify it appears
+    await page.fill('#radar-search-input', 'COST');
+    await expect(page.locator('#radar-results-table tbody tr').first()).toContainText('COST');
+    await page.fill('#radar-search-input', '');
+
+    // Switch Universe to Nasdaq 100 (~103) and back to S&P 500 + NDX 100 (500+)
+    await page.selectOption('#radar-universe-select', 'NDX100');
+    await expect(page.locator('#radar-results-count')).toContainText(/Showing 50 of 1\d\d/);
+    await page.selectOption('#radar-universe-select', 'SP500_NDX100');
+    await expect(page.locator('#radar-results-count')).toContainText(/Showing 50 of 5\d\d/);
 
     // Switch to Short Vector & My Watchlist tabs
     await page.click('#radar-tab-short');
     await expect(page.locator('#radar-tab-short')).toHaveClass(/btn-active/);
-    expect(await page.locator('#radar-results-table tbody tr').count()).toBeGreaterThanOrEqual(20);
+    expect(await page.locator('#radar-results-table tbody tr').count()).toBe(50);
 
     await page.click('#radar-tab-watchlist');
     await expect(page.locator('#radar-tab-watchlist')).toHaveClass(/btn-active/);
@@ -136,6 +173,7 @@ test.describe('09 · Daily Dual-Vector Radar, Institutional Flow, Trailing Stop-
 
     // Activate Premium Monitor
     await expect(page.locator('#portfolio-premium-bar')).toBeVisible();
+    await expect(page.locator('#btn-toggle-premium-tier')).toBeEnabled();
     const tierText = await page.locator('#portfolio-tier-badge').textContent();
     if (!tierText?.includes('PREMIUM')) {
       await page.click('#btn-toggle-premium-tier');
