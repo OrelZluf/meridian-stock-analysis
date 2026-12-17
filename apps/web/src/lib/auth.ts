@@ -27,6 +27,12 @@ export interface PortfolioPosition {
   notes: string;
   createdAt: string;
   updatedAt: string;
+  vectorType?: 'LONG' | 'SHORT';
+  extremePriceSinceEntry?: number;
+  activeStopLoss?: number | null;
+  stopMode?: 'ATR' | 'FIXED_PCT' | 'PROFIT_TIERS';
+  atrMultiplier?: number;
+  fixedTrailPct?: number;
 }
 
 export interface SessionPayload {

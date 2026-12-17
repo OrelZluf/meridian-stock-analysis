@@ -1,0 +1,168 @@
+import { expect, test } from '@playwright/test';
+
+test.describe('09 · Daily Dual-Vector Radar, Institutional Flow, Trailing Stop-Loss & Premium Monitor (Desktop)', () => {
+  test('41. Scanner, Market Breadth, Institutional Flow, Risk Calculator & Premium Feature Gate APIs', async ({
+    request,
+  }) => {
+    const scanRes = await request.get('/api/scanner/latest?vector=LONG&timeframe=daily');
+    expect(scanRes.status()).toBe(200);
+    const scan = await scanRes.json();
+    expect(scan.longResults.length).toBeGreaterThanOrEqual(20);
+    expect(scan.shortResults.length).toBeGreaterThanOrEqual(20);
+    expect(scan.breadth.advancingCount + scan.breadth.decliningCount + scan.breadth.unchangedCount).toBeGreaterThanOrEqual(20);
+    expect(['RISK_ON', 'NEUTRAL', 'RISK_OFF']).toContain(scan.breadth.breadthRegime);
+
+    // What-If Simulation endpoint
+    const simRes = await request.post('/api/scanner/simulate', {
+      data: {
+        horizon: 'weekly',
+        config: { weightTarget: 0.5, weightRsi: 0.25, weightVolatility: 0.15, weightNews: 0.1, confirmationMode: 'ADVISORY' },
+      },
+    });
+    expect(simRes.status()).toBe(200);
+    const sim = await simRes.json();
+    expect(sim.simulated).toBe(true);
+    expect(sim.config.confirmationMode).toBe('ADVISORY');
+
+    // Market Breadth & Institutional Flow endpoints
+    const breadthRes = await request.get('/api/market/breadth?index=SP500&days=30');
+    expect(breadthRes.status()).toBe(200);
+    const flowRes = await request.get('/api/stocks/NVDA/institutional-flow?days=20');
+    expect(flowRes.status()).toBe(200);
+    const flowJson = await flowRes.json();
+    expect(flowJson.flow.dailySeries.length).toBeGreaterThanOrEqual(10);
+    expect(['CONFIRMED_ACCUMULATION', 'NEUTRAL', 'CONFIRMED_DISTRIBUTION']).toContain(flowJson.flow.flowStatus);
+
+    // Generic Stop-Loss & Risk/Reward Calculator endpoint
+    const riskRes = await request.post('/api/risk/calculate-stop', {
+      data: {
+        ticker: 'NVDA',
+        vectorType: 'LONG',
+        entryPrice: 100,
+        currentPrice: 122,
+        extremePriceSinceEntry: 125,
+        stopMode: 'PROFIT_TIERS',
+        atrMultiplier: 2.0,
+      },
+    });
+    expect(riskRes.status()).toBe(200);
+    const riskJson = await riskRes.json();
+    expect(riskJson.stop.recommendedStopLoss).toBeGreaterThanOrEqual(100); // Auto-Breakeven floor
+
+    // Premium Feature Gate: enabling monitoring on FREE tier returns 403
+    const gateRes = await request.put('/api/notifications/preferences', {
+      data: { subscriptionTier: 'FREE', monitoringEnabled: true },
+    });
+    expect(gateRes.status()).toBe(403);
+  });
+
+  test('42. Radar UI: Market Breadth Banner, Long/Short/Watchlist tabs, Live What-If 4-Weight Calibration & Save Config', async ({
+    page,
+  }) => {
+    await page.goto('/radar');
+    await expect(page.locator('#market-breadth-banner')).toBeVisible();
+    await expect(page.locator('#breadth-regime-badge')).toBeVisible();
+    await expect(page.locator('#radar-results-table tbody tr').first()).toBeVisible();
+
+    const longCount = await page.locator('#radar-results-table tbody tr').count();
+    expect(longCount).toBeGreaterThanOrEqual(20);
+
+    // Switch to Short Vector & My Watchlist tabs
+    await page.click('#radar-tab-short');
+    await expect(page.locator('#radar-tab-short')).toHaveClass(/btn-active/);
+    expect(await page.locator('#radar-results-table tbody tr').count()).toBeGreaterThanOrEqual(20);
+
+    await page.click('#radar-tab-watchlist');
+    await expect(page.locator('#radar-tab-watchlist')).toHaveClass(/btn-active/);
+    await page.click('#radar-tab-long');
+
+    // Switch horizons: Weekly -> Daily
+    await page.click('#radar-horizon-weekly');
+    await expect(page.locator('#radar-horizon-weekly')).toHaveClass(/btn-active/);
+    await page.click('#radar-horizon-daily');
+
+    // Live What-If calibration: preset + Advisory/Strict toggle + Save Config to DB
+    await page.click('#desk-preset-value');
+    await expect(page.locator('#desk-weight-sum')).toHaveText('100%');
+    await page.click('#desk-mode-advisory');
+    await expect(page.locator('#desk-mode-advisory')).toHaveClass(/btn-active/);
+    await page.click('#desk-mode-strict');
+    await expect(page.locator('#desk-mode-strict')).toHaveClass(/btn-active/);
+    await page.click('#desk-preset-balanced');
+    await page.click('#desk-btn-save-config');
+    await expect(page.getByText(/Calibration saved to DB/i)).toBeVisible();
+  });
+
+  test('43. Explainability Drawer: Score & Gates, 30d Bollinger+RSI Chart, 20d Institutional Flow & Trailing Stop Calculator', async ({
+    page,
+  }) => {
+    await page.goto('/radar?ticker=NVDA&tab=overview');
+    await expect(page.locator('#radar-explainability-drawer')).toBeVisible();
+    await expect(page.locator('#drawer-ticker-heading')).toHaveText('NVDA');
+
+    // Tab 2: 30d Technical Chart
+    await page.click('#drawer-tab-chart');
+    await expect(page.locator('#radar-explainability-drawer')).toContainText('30D Close + Bollinger Bands');
+
+    // Tab 3: 20d Institutional Flow
+    await page.click('#drawer-tab-flow');
+    await expect(page.locator('#radar-explainability-drawer')).toContainText('CMF-20');
+    await expect(page.locator('.inst-block-chart')).toBeVisible();
+
+    // Tab 4: Dynamic Trailing Stop-Loss & Risk/Reward Calculator
+    await page.click('#drawer-tab-risk');
+    await expect(page.locator('#radar-explainability-drawer')).toContainText(/No Fixed Take-Profit/i);
+    await expect(page.locator('#risk-initial-stop-val')).toContainText('$');
+    await expect(page.locator('#risk-rec-stop-val')).toContainText('$');
+
+    // Switch modes: Fixed % -> Profit Tiers -> Short Vector
+    await page.click('#risk-mode-fixed_pct');
+    await page.click('#risk-mode-profit_tiers');
+    await page.click('#risk-vec-short');
+    await expect(page.locator('#risk-vec-short')).toHaveClass(/btn-active/);
+
+    await page.click('#btn-close-radar-drawer');
+    await expect(page.locator('#radar-explainability-drawer')).toBeHidden();
+  });
+
+  test('44. Portfolio Trailing Stop Upgrade, Sector Concentration (>30%), Premium Monitor Sweep & Notification Popover', async ({
+    page,
+  }) => {
+    await page.goto('/login');
+    await page.fill('#demo-email', 'radar.risk@gmail.com');
+    await page.fill('#demo-name', 'Radar Risk User');
+    await page.click('#btn-demo-signin');
+    await page.waitForURL(/\/portfolio/);
+
+    // Activate Premium Monitor
+    await expect(page.locator('#portfolio-premium-bar')).toBeVisible();
+    const tierText = await page.locator('#portfolio-tier-badge').textContent();
+    if (!tierText?.includes('PREMIUM')) {
+      await page.click('#btn-toggle-premium-tier');
+      await expect(page.locator('#portfolio-tier-badge')).toContainText('PREMIUM');
+    }
+
+    // Add NVDA Long with low entry ($50) so live price triggers a Trailing Stop-Loss upgrade & Technology >30% concentration
+    await page.selectOption('#pos-ticker-select', 'NVDA');
+    await page.selectOption('#pos-vector-select', 'LONG');
+    await page.selectOption('#pos-stop-mode-select', 'PROFIT_TIERS');
+    await page.fill('#pos-shares', '10');
+    await page.fill('#pos-avg-cost', '50');
+    await page.click('#btn-save-position');
+    await expect(page.locator('#portfolio-risk-panel')).toBeVisible();
+    await expect(page.locator('#portfolio-concentration-alert')).toBeVisible();
+
+    // Run Premium Background Monitor Sweep & verify Notification Center Popover receives alert
+    await page.click('#btn-run-monitor-sweep');
+    await page.waitForTimeout(500);
+    await page.click('#alerts-bell-link');
+    await expect(page.locator('#notification-center-popover')).toBeVisible();
+    await expect(page.locator('#notification-center-popover')).toContainText('NVDA');
+    await page.click('#alerts-bell-link');
+
+    // Clean up: delete NVDA holding, switch back to Standard, and sign out
+    await page.getByRole('button', { name: 'Delete NVDA' }).click();
+    await page.click('#btn-toggle-premium-tier');
+    await page.click('#topbar-logout-btn');
+  });
+});

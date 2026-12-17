@@ -22,14 +22,14 @@ export default defineConfig({
   projects: [
     {
       name: 'desktop-chrome',
-      testIgnore: /08-mobile-interactive-workflows\.spec\.ts/,
+      testIgnore: /(08-mobile-interactive-workflows|10-mobile-radar-and-risk)\.spec\.ts/,
       use: {
         viewport: { width: 1280, height: 800 },
       },
     },
     {
       name: 'mobile-chrome',
-      testMatch: /08-mobile-interactive-workflows\.spec\.ts/,
+      testMatch: /(08-mobile-interactive-workflows|10-mobile-radar-and-risk)\.spec\.ts/,
       use: {
         viewport: { width: 390, height: 844 },
         deviceScaleFactor: 3,

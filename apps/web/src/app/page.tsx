@@ -288,7 +288,14 @@ function TerminalView() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <a
+              href={`/radar?ticker=${encodeURIComponent(merged.symbol)}&tab=risk`}
+              id="btn-terminal-risk-radar"
+              className="btn"
+            >
+              <span>{t('navRadarShort')} &amp; Stop</span>
+            </a>
             <button
               type="button"
               id="btn-add-watchlist"

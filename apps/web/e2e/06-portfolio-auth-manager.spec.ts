@@ -62,7 +62,7 @@ test.describe('06 · Google Login, Portfolio & P/L Tracker, and Manager Console'
     const coinRow = page.locator('tbody tr', { hasText: 'COIN' });
     await coinRow.locator('button[title="Edit"]').click();
     await coinRow.locator('input').first().fill('8');
-    await coinRow.locator('button.btn-primary').click();
+    await coinRow.locator('td:last-child button.btn-primary').click();
     await expect(coinRow).toContainText('8');
 
     // Clean up both positions & logout

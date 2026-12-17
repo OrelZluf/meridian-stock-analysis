@@ -3,13 +3,22 @@ import type {
   AlertEvent,
   AlertRule,
   AlertRuleType,
+  DailyScanResult,
   DataMode,
   EquityDetail,
   EquitySummary,
+  InstitutionalFlowSummary,
+  MarketBreadthSnapshot,
+  PortfolioRiskAnalysis,
+  ScannerHorizon,
+  ScannerUserConfig,
   ScreenerFilters,
   StockConsensusSnapshotRecord,
+  StopCalculationResult,
+  StopMode,
   SynthesisAuditRecord,
   SystemTelemetry,
+  VectorType,
   Watchlist,
   WeightedAnalysisResult,
   WeightedTargetParams,
@@ -191,6 +200,8 @@ export const api = {
     apiFetch<{
       positions: ClientPortfolioPosition[];
       summary: ClientPortfolioSummary;
+      portfolioRisk?: PortfolioRiskAnalysis;
+      entitlement?: ClientUserEntitlement;
       authenticated: boolean;
       storage?: WatchlistStorageInfo;
     }>('/api/portfolio'),
@@ -200,11 +211,18 @@ export const api = {
     shares: number;
     avgCost: number;
     notes?: string;
+    vectorType?: VectorType;
+    stopMode?: StopMode;
+    atrMultiplier?: number;
+    fixedTrailPct?: number;
+    activeStopLoss?: number;
   }) =>
     apiFetch<{
       position: ClientPortfolioPosition;
       positions: ClientPortfolioPosition[];
       summary: ClientPortfolioSummary;
+      portfolioRisk?: PortfolioRiskAnalysis;
+      entitlement?: ClientUserEntitlement;
       storage?: WatchlistStorageInfo;
     }>('/api/portfolio', {
       method: 'POST',
@@ -233,6 +251,141 @@ export const api = {
       storage?: WatchlistStorageInfo;
     }>(`/api/portfolio/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    }),
+
+  updatePositionRisk: (payload: {
+    positionId: string;
+    vectorType?: VectorType;
+    activeStopLoss?: number;
+    stopMode?: StopMode;
+    atrMultiplier?: number;
+    fixedTrailPct?: number;
+  }) =>
+    apiFetch<{ profile: Record<string, unknown>; risk: Record<string, unknown> | null }>(
+      '/api/positions',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  applyRecommendedStop: (positionId: string, stopPrice?: number, notificationId?: string) =>
+    apiFetch<{
+      applied: boolean;
+      positionId: string;
+      symbol: string;
+      activeStopLoss: number;
+      lockedProfitPct: number;
+    }>(`/api/positions/${encodeURIComponent(positionId)}/apply-recommended-stop`, {
+      method: 'POST',
+      body: JSON.stringify({ stopPrice, notificationId }),
+    }),
+
+  calculateStop: (payload: {
+    ticker: string;
+    vectorType: VectorType;
+    entryPrice: number;
+    currentPrice?: number;
+    extremePriceSinceEntry?: number;
+    currentActiveStop?: number | null;
+    stopMode?: StopMode;
+    atrMultiplier?: number;
+    fixedTrailPct?: number;
+  }) =>
+    apiFetch<{ ticker: string; stop: StopCalculationResult; analystTarget: number | null }>(
+      '/api/risk/calculate-stop',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  // Daily Dual-Vector Scanner & Radar
+  getScannerLatest: (params?: {
+    vector?: 'LONG' | 'SHORT' | 'WATCHLIST';
+    timeframe?: ScannerHorizon;
+    refresh?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.vector) qs.set('vector', params.vector);
+    if (params?.timeframe) qs.set('timeframe', params.timeframe);
+    if (params?.refresh) qs.set('refresh', '1');
+    const q = qs.toString();
+    return apiFetch<ClientScannerResponse>(`/api/scanner/latest${q ? `?${q}` : ''}`);
+  },
+
+  triggerScannerRun: (horizon: ScannerHorizon = 'daily') =>
+    apiFetch<ClientScannerResponse>('/api/scanner/latest', {
+      method: 'POST',
+      body: JSON.stringify({ horizon }),
+    }),
+
+  simulateScanner: (config: Partial<ScannerUserConfig>, horizon: ScannerHorizon = 'daily') =>
+    apiFetch<ClientScannerResponse>('/api/scanner/simulate', {
+      method: 'POST',
+      body: JSON.stringify({ config, horizon }),
+    }),
+
+  saveScannerConfig: (config: Partial<ScannerUserConfig>) =>
+    apiFetch<{ config: ScannerUserConfig; saved: boolean; storage?: WatchlistStorageInfo }>(
+      '/api/scanner/config',
+      {
+        method: 'PUT',
+        body: JSON.stringify(config),
+      }
+    ),
+
+  getMarketBreadth: (index: 'SP500' | 'NDX100' | 'COMBINED' = 'COMBINED', days = 30) =>
+    apiFetch<{ breadth: MarketBreadthSnapshot }>(
+      `/api/market/breadth?index=${index}&days=${days}`
+    ),
+
+  getInstitutionalFlow: (ticker: string, days = 20) =>
+    apiFetch<{
+      flow: InstitutionalFlowSummary;
+      sectorBreadth: MarketBreadthSnapshot['sectorBreadth'][number] | null;
+    }>(`/api/stocks/${encodeURIComponent(ticker)}/institutional-flow?days=${days}`),
+
+  // Push Notifications & Premium Monitor Preferences
+  getNotifications: () =>
+    apiFetch<{
+      notifications: ClientNotificationItem[];
+      unreadCount: number;
+      entitlement: ClientUserEntitlement;
+    }>('/api/notifications'),
+
+  markNotificationsRead: (notificationId?: string) =>
+    apiFetch<{ notifications: ClientNotificationItem[]; unreadCount: number }>(
+      '/api/notifications',
+      {
+        method: 'PATCH',
+        body: JSON.stringify(notificationId ? { notificationId } : {}),
+      }
+    ),
+
+  runMonitorSweep: () =>
+    apiFetch<{
+      swept: boolean;
+      positionsSampled: number;
+      generatedCount: number;
+      notifications: ClientNotificationItem[];
+      unreadCount: number;
+      entitlement: ClientUserEntitlement;
+    }>('/api/notifications', { method: 'POST' }),
+
+  updateNotificationPreferences: (patch: Partial<ClientUserEntitlement>) =>
+    apiFetch<{ entitlement: ClientUserEntitlement; saved: boolean }>(
+      '/api/notifications/preferences',
+      {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      }
+    ),
+
+  registerPushDevice: (deviceToken: string, platform: 'WEB_PUSH' | 'IOS_APNS' | 'ANDROID_FCM' = 'WEB_PUSH') =>
+    apiFetch<{ ok: boolean }>('/api/notifications/devices', {
+      method: 'POST',
+      body: JSON.stringify({ deviceToken, platform }),
     }),
 
   // Manager Dashboard (orelz16@gmail.com only)
@@ -280,6 +433,60 @@ export const api = {
     }>(`/api/search?q=${encodeURIComponent(q)}`),
 };
 
+export interface ClientScannerRunMeta {
+  runId: string;
+  runDate: string;
+  universeName: string;
+  totalScanned: number;
+  longBuyCount: number;
+  shortSellCount: number;
+  statusChangedCount: number;
+  guardrailAlertCount: number;
+  status: string;
+  durationMs: number;
+  createdAt: string;
+}
+
+export interface ClientScannerResponse {
+  run: ClientScannerRunMeta;
+  config: ScannerUserConfig;
+  breadth: MarketBreadthSnapshot;
+  longResults: DailyScanResult[];
+  shortResults: DailyScanResult[];
+  watchlistResults: DailyScanResult[];
+  storage?: WatchlistStorageInfo;
+}
+
+export interface ClientUserEntitlement {
+  userId: string;
+  subscriptionTier: 'FREE' | 'PREMIUM';
+  monitoringEnabled: boolean;
+  pollingIntervalMinutes: number;
+  maxMonitoredPositions: number;
+  quietHoursStart: string | null;
+  quietHoursEnd: string | null;
+  minStopUpgradePct: number;
+  enabledTriggers: string[];
+  subscriptionExpiresAt: string | null;
+  updatedAt: string;
+}
+
+export interface ClientNotificationItem {
+  notificationId: string;
+  userId: string;
+  positionId: string | null;
+  ticker: string;
+  triggerType: string;
+  severity: 'CRITICAL' | 'HIGH' | 'INFO';
+  title: string;
+  body: string;
+  deepLink: string;
+  payload: Record<string, unknown>;
+  deliveryStatus: string;
+  readAt: string | null;
+  createdAt: string;
+}
+
 export interface ClientUser {
   id: string;
   email: string;
@@ -316,6 +523,14 @@ export interface ClientPortfolioPosition {
   projectedPlAtTarget: number;
   projectedUpsideFromSpot: number;
   weightPct: number;
+  vectorType?: VectorType;
+  stopMode?: StopMode;
+  stopCalc?: StopCalculationResult;
+  radarRecommendation?: 'BUY' | 'HOLD' | 'SELL';
+  radarScore?: number;
+  radarReasonTag?: string;
+  instFlowStatus?: string;
+  lastSampledAt?: string;
 }
 
 export interface ClientPortfolioSummary {

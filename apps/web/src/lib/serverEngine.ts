@@ -678,6 +678,17 @@ export class ServerlessMarketEngine {
     });
   }
 
+  getEquityDetailCached(symbol: string): EquityDetail | null {
+    const st = this.equities.get(symbol.trim().toUpperCase());
+    if (!st) return null;
+    return withDisclaimer({
+      ...this.toSummary(st),
+      technicals: st.technicals,
+      candles: st.candles,
+      series: st.series,
+    });
+  }
+
   async refreshSynthesis(symbol: string): Promise<AISynthesisOutput | null> {
     const st = await this.ensureFreshAnalytics(symbol, true);
     if (!st) return null;

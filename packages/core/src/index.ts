@@ -5,3 +5,5 @@ export * from './compliance.js';
 export * from './synthesis.js';
 export * from './dataset.js';
 export * from './weightedTargets.js';
+export * from './dailyScanner.js';
+export * from './riskEngine.js';

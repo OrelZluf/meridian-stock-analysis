@@ -1,11 +1,28 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Briefcase, Check, Database, Edit3, LogIn, Plus, Trash2 } from 'lucide-react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import {
+  Activity,
+  AlertTriangle,
+  Bell,
+  Briefcase,
+  Check,
+  Crown,
+  Database,
+  Edit3,
+  LogIn,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  Trash2,
+} from 'lucide-react';
+import type { PortfolioRiskAnalysis, StopMode, VectorType } from '@meridian/core';
 import {
   api,
   type ClientPortfolioPosition,
   type ClientPortfolioSummary,
+  type ClientUserEntitlement,
   type WatchlistStorageInfo,
 } from '@/lib/api';
 import { useAuth } from '@/components/AuthProvider';
@@ -43,16 +60,23 @@ function formatCurrency(val: number): string {
   return `$${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-export default function PortfolioPage() {
+function PortfolioContent() {
   const { locale, t } = useLanguage();
   const { user } = useAuth();
   const { equities, syncVersion } = useLiveFeed();
+  const searchParams = useSearchParams();
+  const focusPositionId = searchParams.get('positionId');
 
   const [positions, setPositions] = useState<ClientPortfolioPosition[]>([]);
   const [summary, setSummary] = useState<ClientPortfolioSummary>(EMPTY_SUMMARY);
+  const [portfolioRisk, setPortfolioRisk] = useState<PortfolioRiskAnalysis | null>(null);
+  const [entitlement, setEntitlement] = useState<ClientUserEntitlement | null>(null);
   const [storage, setStorage] = useState<WatchlistStorageInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [sweeping, setSweeping] = useState(false);
+  const [pushArmed, setPushArmed] = useState(false);
+  const [upgradingId, setUpgradingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [tickerSelect, setTickerSelect] = useState('NVDA');
@@ -60,6 +84,8 @@ export default function PortfolioPage() {
   const [shares, setShares] = useState('10');
   const [avgCost, setAvgCost] = useState('');
   const [notes, setNotes] = useState('');
+  const [vectorType, setVectorType] = useState<VectorType>('LONG');
+  const [stopMode, setStopMode] = useState<StopMode>('ATR');
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editShares, setEditShares] = useState('');
@@ -70,6 +96,8 @@ export default function PortfolioPage() {
       const res = await api.getPortfolio();
       setPositions(res.positions);
       setSummary(res.summary);
+      if (res.portfolioRisk) setPortfolioRisk(res.portfolioRisk);
+      if (res.entitlement) setEntitlement(res.entitlement);
       if (res.storage) setStorage(res.storage);
     } catch (err) {
       console.error('[Meridian] Failed to load portfolio:', err);
@@ -117,9 +145,13 @@ export default function PortfolioPage() {
         shares: numShares,
         avgCost: numCost,
         notes: notes.trim(),
+        vectorType,
+        stopMode,
       });
       setPositions(res.positions);
       setSummary(res.summary);
+      if (res.portfolioRisk) setPortfolioRisk(res.portfolioRisk);
+      if (res.entitlement) setEntitlement(res.entitlement);
       if (res.storage) setStorage(res.storage);
       setCustomTicker('');
       setNotes('');
@@ -143,9 +175,8 @@ export default function PortfolioPage() {
     }
     setSaving(true);
     try {
-      const res = await api.updatePosition(id, { shares: numShares, avgCost: numCost });
-      setPositions(res.positions);
-      setSummary(res.summary);
+      await api.updatePosition(id, { shares: numShares, avgCost: numCost });
+      await loadPortfolio();
       setEditingId(null);
     } finally {
       setSaving(false);
@@ -153,13 +184,69 @@ export default function PortfolioPage() {
   };
 
   const handleDelete = async (id: string) => {
-    const res = await api.deletePosition(id);
-    setPositions(res.positions);
-    setSummary(res.summary);
+    await api.deletePosition(id);
+    await loadPortfolio();
+  };
+
+  const handleApplyRecommendedStop = async (pos: ClientPortfolioPosition) => {
+    setUpgradingId(pos.id);
+    try {
+      const res = await api.applyRecommendedStop(pos.id, pos.stopCalc?.recommendedStopLoss);
+      await loadPortfolio();
+      flashFeedback(
+        `${pos.symbol}: Stop upgraded to ${formatPrice(res.activeStopLoss)} (${formatSignedPct(res.lockedProfitPct)})`
+      );
+    } finally {
+      setUpgradingId(null);
+    }
+  };
+
+  const handleTogglePremiumTier = async () => {
+    const isCurrentlyPremium = entitlement?.subscriptionTier === 'PREMIUM';
+    const nextTier = isCurrentlyPremium ? 'FREE' : 'PREMIUM';
+    const res = await api.updateNotificationPreferences({
+      subscriptionTier: nextTier,
+      monitoringEnabled: nextTier === 'PREMIUM',
+      pollingIntervalMinutes: 5,
+    });
+    setEntitlement(res.entitlement);
+    flashFeedback(
+      nextTier === 'PREMIUM'
+        ? locale === 'he'
+          ? 'ניטור רקע פרימיום הופעל (דגימה כל 5 דק׳)'
+          : 'Premium Background Monitor activated (5m sampling)'
+        : locale === 'he'
+          ? 'עברת למסלול רגיל'
+          : 'Switched to Standard tier'
+    );
+  };
+
+  const handleRunSweepNow = async () => {
+    setSweeping(true);
+    try {
+      const res = await api.runMonitorSweep();
+      setEntitlement(res.entitlement);
+      await loadPortfolio();
+      flashFeedback(
+        locale === 'he'
+          ? `נדגמו ${res.positionsSampled} פוזיציות · ${res.generatedCount} התראות חדשות`
+          : `Sampled ${res.positionsSampled} positions · ${res.generatedCount} new alerts`
+      );
+    } finally {
+      setSweeping(false);
+    }
+  };
+
+  const handleEnableWebPush = async () => {
+    const token = `web-push-${Date.now().toString(36)}`;
+    await api.registerPushDevice(token, 'WEB_PUSH');
+    setPushArmed(true);
+    flashFeedback(locale === 'he' ? 'התראות Web Push הופעלו למכשיר זה' : 'Web Push registered for this device');
   };
 
   const plTone = summary.totalUnrealizedPl >= 0 ? 'text-up' : 'text-down';
   const targetTone = summary.projectedUpsideDollar >= 0 ? 'text-up' : 'text-down';
+  const isPremium = entitlement?.subscriptionTier === 'PREMIUM';
 
   return (
     <div className="page-container">
@@ -199,6 +286,77 @@ export default function PortfolioPage() {
           )}
         </div>
       </div>
+
+      {/* PREMIUM BACKGROUND MONITORING & PUSH BAR (Section 9) */}
+      <section className="panel" id="portfolio-premium-bar" aria-label={t('premiumMonitorTitle')}>
+        <div
+          className="panel-body"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+            padding: '10px 14px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span
+              id="portfolio-tier-badge"
+              className={`pill ${isPremium ? 'pill-up' : 'pill-fair'}`}
+              style={{ gap: 5, fontWeight: 700 }}
+            >
+              <Crown size={12} />
+              {isPremium ? t('premiumBadge') : t('premiumStandardBadge')}
+            </span>
+            <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t('premiumMonitorTitle')}</span>
+            {isPremium ? (
+              <span className="pill pill-info mono" style={{ fontSize: 11 }}>
+                {t('premiumActiveStatus')} · {entitlement?.pollingIntervalMinutes ?? 5}m · max{' '}
+                {entitlement?.maxMonitoredPositions ?? 50}
+              </span>
+            ) : (
+              <span className="text-muted" style={{ fontSize: 11.5 }}>
+                {locale === 'he'
+                  ? 'מסלול רגיל: סריקה יומית אחת ועד 5 פוזיציות · פרימיום: דגימה כל 5–15 דק׳ + Push + עד 50 פוזיציות'
+                  : 'Standard: 1 daily scan & up to 5 positions · Premium: 5–15m continuous server monitoring + Push + up to 50 positions'}
+              </span>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {isPremium && (
+              <>
+                <button
+                  type="button"
+                  id="btn-run-monitor-sweep"
+                  className="btn btn-sm btn-primary"
+                  disabled={sweeping}
+                  onClick={() => void handleRunSweepNow()}
+                >
+                  <RefreshCw size={12} /> {t('premiumRunSweep')}
+                </button>
+                <button
+                  type="button"
+                  id="btn-enable-web-push"
+                  className={`btn btn-sm ${pushArmed ? 'btn-active' : ''}`}
+                  onClick={() => void handleEnableWebPush()}
+                >
+                  <Bell size={12} /> {pushArmed ? t('premiumPushActive') : t('premiumEnablePush')}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              id="btn-toggle-premium-tier"
+              className={`btn btn-sm ${isPremium ? '' : 'btn-primary'}`}
+              onClick={() => void handleTogglePremiumTier()}
+            >
+              <Crown size={12} /> {isPremium ? t('premiumDowngradeBtn') : t('premiumUpgradeBtn')}
+            </button>
+          </div>
+        </div>
+      </section>
 
       {!user && (
         <div
@@ -268,55 +426,114 @@ export default function PortfolioPage() {
         </div>
       </div>
 
-      {/* Allocation Bar */}
+      {/* Allocation Bar + Sector Exposure & 60-Day Correlation Risk Panel (Section 8.5) */}
       {positions.length > 0 && (
-        <section className="panel" aria-label={t('allocationTitle')}>
-          <div className="panel-body">
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                marginBottom: 8,
-              }}
-            >
-              <span className="panel-title">{t('allocationTitle')}</span>
-              <span className="mono text-muted" style={{ fontSize: 11 }}>
-                100.0%
-              </span>
-            </div>
-            <div className="allocation-bar">
-              {positions.map((pos, idx) => (
-                <div
-                  key={pos.id}
-                  className="allocation-seg"
-                  style={{
-                    width: `${Math.max(1, pos.weightPct)}%`,
-                    background: ALLOCATION_COLORS[idx % ALLOCATION_COLORS.length],
-                  }}
-                  title={`${pos.symbol}: ${pos.weightPct.toFixed(1)}% (${formatCurrency(pos.marketValue)})`}
-                />
-              ))}
-            </div>
-            <div className="allocation-legend">
-              {positions.map((pos, idx) => (
-                <div key={pos.id} className="allocation-legend-item">
-                  <span
-                    className="allocation-swatch"
-                    style={{ background: ALLOCATION_COLORS[idx % ALLOCATION_COLORS.length] }}
+        <section className="panel" id="portfolio-risk-panel" aria-label={t('portfolioSectorRiskTitle')}>
+          <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: 8,
+                }}
+              >
+                <span className="panel-title">{t('allocationTitle')}</span>
+                <span className="mono text-muted" style={{ fontSize: 11 }}>
+                  100.0%
+                </span>
+              </div>
+              <div className="allocation-bar">
+                {positions.map((pos, idx) => (
+                  <div
+                    key={pos.id}
+                    className="allocation-seg"
+                    style={{
+                      width: `${Math.max(1, pos.weightPct)}%`,
+                      background: ALLOCATION_COLORS[idx % ALLOCATION_COLORS.length],
+                    }}
+                    title={`${pos.symbol}: ${pos.weightPct.toFixed(1)}% (${formatCurrency(pos.marketValue)})`}
                   />
-                  <span className="mono" style={{ fontWeight: 700 }}>
-                    {pos.symbol}
-                  </span>
-                  <span className="mono text-muted">{pos.weightPct.toFixed(1)}%</span>
-                </div>
-              ))}
+                ))}
+              </div>
+              <div className="allocation-legend">
+                {positions.map((pos, idx) => (
+                  <div key={pos.id} className="allocation-legend-item">
+                    <span
+                      className="allocation-swatch"
+                      style={{ background: ALLOCATION_COLORS[idx % ALLOCATION_COLORS.length] }}
+                    />
+                    <span className="mono" style={{ fontWeight: 700 }}>
+                      {pos.symbol}
+                    </span>
+                    <span className="mono text-muted">{pos.weightPct.toFixed(1)}%</span>
+                  </div>
+                ))}
+              </div>
             </div>
+
+            {portfolioRisk && portfolioRisk.sectors.length > 0 && (
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Activity size={13} className="text-info" />
+                    {t('portfolioSectorRiskTitle')}
+                  </span>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {portfolioRisk.concentrationWarnings.length > 0 && (
+                      <span id="portfolio-concentration-alert" className="pill pill-down" style={{ gap: 4 }}>
+                        <AlertTriangle size={11} /> {t('portfolioConcentrationWarn')}
+                      </span>
+                    )}
+                    {portfolioRisk.correlationWarnings.length > 0 && (
+                      <span id="portfolio-correlation-alert" className="pill pill-fair" style={{ gap: 4 }}>
+                        <ShieldAlert size={11} /> {t('portfolioCorrelationWarn')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {portfolioRisk.sectors.map((sec) => (
+                    <div
+                      key={sec.sector}
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--bg-surface)',
+                        border: `1px solid ${sec.exceedsCap ? 'rgba(239, 68, 68, 0.45)' : 'var(--border-subtle)'}`,
+                        fontSize: 11.5,
+                      }}
+                    >
+                      <span style={{ fontWeight: 600 }}>{sec.sector}</span>{' '}
+                      <span className={`mono ${sec.exceedsCap ? 'text-down' : 'text-info'}`}>
+                        {sec.grossWeightPct.toFixed(1)}%
+                      </span>{' '}
+                      <span className="text-muted mono">({sec.symbols.join(', ')})</span>
+                    </div>
+                  ))}
+                </div>
+
+                {portfolioRisk.topCorrelations.length > 0 && (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                    {portfolioRisk.topCorrelations.slice(0, 4).map((pair) => (
+                      <span
+                        key={`${pair.symbolA}-${pair.symbolB}`}
+                        className={`pill mono ${pair.isHighRisk ? 'pill-down' : 'pill-info'}`}
+                      >
+                        {pair.symbolA} ↔ {pair.symbolB}: r={pair.correlation60d.toFixed(2)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </section>
       )}
 
-      {/* Add / Merge Position Form */}
+      {/* Add / Merge Position Form (LONG/SHORT + Stop Mode + all existing selectors preserved) */}
       <section className="panel" aria-label={t('addPositionTitle')}>
         <div className="panel-header">
           <h2 className="panel-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -358,6 +575,18 @@ export default function PortfolioPage() {
             </div>
 
             <div className="field">
+              <label htmlFor="pos-vector-select">Vector (Long / Short)</label>
+              <select
+                id="pos-vector-select"
+                value={vectorType}
+                onChange={(e) => setVectorType(e.target.value as VectorType)}
+              >
+                <option value="LONG">{t('portfolioVectorLong')}</option>
+                <option value="SHORT">{t('portfolioVectorShort')}</option>
+              </select>
+            </div>
+
+            <div className="field">
               <label htmlFor="pos-shares">{t('sharesLabel')}</label>
               <input
                 id="pos-shares"
@@ -381,6 +610,19 @@ export default function PortfolioPage() {
                 value={avgCost}
                 onChange={(e) => setAvgCost(e.target.value)}
               />
+            </div>
+
+            <div className="field">
+              <label htmlFor="pos-stop-mode-select">Trailing Stop Mode</label>
+              <select
+                id="pos-stop-mode-select"
+                value={stopMode}
+                onChange={(e) => setStopMode(e.target.value as StopMode)}
+              >
+                <option value="ATR">{t('riskStopModeAtr')}</option>
+                <option value="FIXED_PCT">{t('riskStopModeFixed')}</option>
+                <option value="PROFIT_TIERS">{t('riskStopModeTiers')}</option>
+              </select>
             </div>
 
             <div className="field">
@@ -408,7 +650,7 @@ export default function PortfolioPage() {
         </div>
       </section>
 
-      {/* Holdings Table */}
+      {/* Holdings Table with Active Stop vs Recommended Trailing Stop & One-Tap Upgrade */}
       <section className="panel" aria-label={t('portfolioTitle')}>
         <div className="table-wrap">
           <table className="data-table">
@@ -421,6 +663,7 @@ export default function PortfolioPage() {
                 <th className="th-num">{t('colMarketValue')}</th>
                 <th className="th-num">{t('colUnrealizedPl')}</th>
                 <th className="th-num">{t('colWeight')}</th>
+                <th>{t('portfolioStopCol')}</th>
                 <th className="th-num">{t('colMeanTarget')}</th>
                 <th className="th-num">{t('colProjectedTarget')}</th>
                 <th>{t('colTrend')}</th>
@@ -430,25 +673,28 @@ export default function PortfolioPage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={11} style={{ textAlign: 'center', padding: 24 }} className="text-muted">
+                  <td colSpan={12} style={{ textAlign: 'center', padding: 24 }} className="text-muted">
                     Loading...
                   </td>
                 </tr>
               ) : positions.length === 0 ? (
                 <tr>
-                  <td colSpan={11} style={{ textAlign: 'center', padding: 28 }} className="text-muted">
+                  <td colSpan={12} style={{ textAlign: 'center', padding: 28 }} className="text-muted">
                     {t('emptyPortfolio')}
                   </td>
                 </tr>
               ) : (
                 positions.map((pos) => {
                   const isEditing = editingId === pos.id;
+                  const isFocused = focusPositionId === pos.id;
                   const rowPlTone = pos.unrealizedPl >= 0 ? 'text-up' : 'text-down';
                   const rowTargetTone = pos.projectedUpsideFromSpot >= 0 ? 'text-up' : 'text-down';
+                  const stop = pos.stopCalc;
                   return (
                     <tr
                       key={pos.id}
                       className="clickable"
+                      style={isFocused ? { background: 'rgba(56, 189, 248, 0.12)' } : undefined}
                       onClick={() => {
                         if (!isEditing) {
                           window.location.assign(`/?symbol=${encodeURIComponent(pos.symbol)}`);
@@ -456,8 +702,16 @@ export default function PortfolioPage() {
                       }}
                     >
                       <td>
-                        <div className="mono" style={{ fontWeight: 700 }}>
-                          {pos.symbol}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          <span className="mono" style={{ fontWeight: 700 }}>
+                            {pos.symbol}
+                          </span>
+                          <span
+                            className={`pill ${pos.vectorType === 'SHORT' ? 'pill-down' : 'pill-info'}`}
+                            style={{ fontSize: 9.5, padding: '1px 5px' }}
+                          >
+                            {pos.vectorType || 'LONG'}
+                          </span>
                         </div>
                         <div className="text-muted" style={{ fontSize: 11 }}>
                           {pos.name}
@@ -524,6 +778,41 @@ export default function PortfolioPage() {
 
                       <td className="td-num mono">{pos.weightPct.toFixed(1)}%</td>
 
+                      {/* Dynamic Trailing Stop-Loss Column with One-Tap Upgrade */}
+                      <td onClick={(e) => e.stopPropagation()}>
+                        {stop ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                            <div className="mono" style={{ fontSize: 11.5 }}>
+                              <span className="text-muted">Act:</span>{' '}
+                              <strong className={stop.stopBreached ? 'text-down' : ''}>
+                                {formatPrice(stop.activeStopLoss)}
+                              </strong>{' '}
+                              <span className="text-muted">({stop.distanceToCurrentPct.toFixed(1)}%)</span>
+                            </div>
+                            {stop.shouldUpgradeStop ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-primary"
+                                style={{ height: 24, fontSize: 10.5, padding: '0 7px' }}
+                                disabled={upgradingId === pos.id}
+                                onClick={() => void handleApplyRecommendedStop(pos)}
+                              >
+                                <Check size={11} /> {t('portfolioUpgradeStopTo')}{' '}
+                                {formatPrice(stop.recommendedStopLoss)} (
+                                {formatSignedPct(stop.lockedProfitPct, 1)})
+                              </button>
+                            ) : (
+                              <div className="mono text-muted" style={{ fontSize: 10.5 }}>
+                                Rec: {formatPrice(stop.recommendedStopLoss)} · Lock{' '}
+                                {formatSignedPct(stop.lockedProfitPct, 1)}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-muted">—</span>
+                        )}
+                      </td>
+
                       <td className="td-num mono text-info">
                         {formatPrice(pos.targetMean)}
                       </td>
@@ -536,20 +825,36 @@ export default function PortfolioPage() {
                       </td>
 
                       <td>
-                        <span
-                          className={`pill ${
-                            pos.trend === 'Bullish'
-                              ? 'pill-up'
-                              : pos.trend === 'Bearish'
-                                ? 'pill-down'
-                                : 'pill-fair'
-                          }`}
-                        >
-                          {translateTrend(
-                            pos.trend as 'Bullish' | 'Bearish' | 'Consolidating',
-                            locale
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          <span
+                            className={`pill ${
+                              pos.trend === 'Bullish'
+                                ? 'pill-up'
+                                : pos.trend === 'Bearish'
+                                  ? 'pill-down'
+                                  : 'pill-fair'
+                            }`}
+                          >
+                            {translateTrend(
+                              pos.trend as 'Bullish' | 'Bearish' | 'Consolidating',
+                              locale
+                            )}
+                          </span>
+                          {pos.radarRecommendation && (
+                            <span
+                              className={`pill mono ${
+                                pos.radarRecommendation === 'BUY'
+                                  ? 'pill-up'
+                                  : pos.radarRecommendation === 'SELL'
+                                    ? 'pill-down'
+                                    : 'pill-fair'
+                              }`}
+                              style={{ fontSize: 9.5 }}
+                            >
+                              Radar: {pos.radarRecommendation} ({Math.round(pos.radarScore ?? 0)})
+                            </span>
                           )}
-                        </span>
+                        </div>
                       </td>
 
                       <td className="td-num" onClick={(e) => e.stopPropagation()}>
@@ -591,5 +896,13 @@ export default function PortfolioPage() {
         </div>
       </section>
     </div>
+  );
+}
+
+export default function PortfolioPage() {
+  return (
+    <Suspense fallback={<div className="page-container text-muted">Loading Portfolio...</div>}>
+      <PortfolioContent />
+    </Suspense>
   );
 }

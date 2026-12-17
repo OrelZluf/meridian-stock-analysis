@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
-import type { EquitySummary } from '@meridian/core';
+import type {
+  EquitySummary,
+  PortfolioRiskAnalysis,
+  StopCalculationResult,
+  StopMode,
+  VectorType,
+} from '@meridian/core';
 import { getSessionFromRequest, type PortfolioPosition } from '@/lib/auth';
 import { getServerEngine, jsonWithCompliance } from '@/lib/serverEngine';
 import { getUserPortfolioRepository } from '@/lib/userPortfolioDb';
@@ -8,6 +14,12 @@ import {
   clearPositionsCookieHeader,
   readPositionsFromCookie,
 } from '@/lib/watchlistCookie';
+import {
+  enrichPortfolioWithRiskAndMonitor,
+  getScannerStore,
+  type EnrichedPositionRisk,
+  type UserEntitlement,
+} from '@/lib/scannerDb';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,6 +40,14 @@ export interface EnrichedPortfolioPosition extends PortfolioPosition {
   projectedPlAtTarget: number;
   projectedUpsideFromSpot: number;
   weightPct: number;
+  vectorType: VectorType;
+  stopMode?: StopMode;
+  stopCalc?: StopCalculationResult;
+  radarRecommendation?: 'BUY' | 'HOLD' | 'SELL';
+  radarScore?: number;
+  radarReasonTag?: string;
+  instFlowStatus?: string;
+  lastSampledAt?: string;
 }
 
 export interface PortfolioSummary {
@@ -44,7 +64,8 @@ export interface PortfolioSummary {
 }
 
 export async function enrichPositions(
-  positions: PortfolioPosition[]
+  positions: PortfolioPosition[],
+  riskByPositionId?: Record<string, EnrichedPositionRisk>
 ): Promise<{ enriched: EnrichedPortfolioPosition[]; summary: PortfolioSummary }> {
   const engine = getServerEngine();
   const syms = Array.from(new Set(positions.map((p) => p.symbol)));
@@ -63,15 +84,26 @@ export async function enrichPositions(
 
   const rawRows = positions.map((pos) => {
     const eq = eqMap.get(pos.symbol);
+    const risk = riskByPositionId?.[pos.id];
+    const vectorType: VectorType = risk?.vectorType ?? pos.vectorType ?? 'LONG';
     const livePrice = eq?.tick.lastPrice ?? pos.avgCost;
     const targetMean = eq?.consensus.targetMean ?? livePrice;
     const costBasis = Number((pos.shares * pos.avgCost).toFixed(2));
     const marketValue = Number((pos.shares * livePrice).toFixed(2));
-    const unrealizedPl = Number((marketValue - costBasis).toFixed(2));
+    const unrealizedPl =
+      vectorType === 'SHORT'
+        ? Number((costBasis - marketValue).toFixed(2))
+        : Number((marketValue - costBasis).toFixed(2));
     const unrealizedPlPct = costBasis > 0 ? Number(((unrealizedPl / costBasis) * 100).toFixed(2)) : 0;
     const projectedValue = Number((pos.shares * targetMean).toFixed(2));
-    const projectedPlAtTarget = Number((projectedValue - costBasis).toFixed(2));
-    const projectedUpsideFromSpot = Number((projectedValue - marketValue).toFixed(2));
+    const projectedPlAtTarget =
+      vectorType === 'SHORT'
+        ? Number((costBasis - projectedValue).toFixed(2))
+        : Number((projectedValue - costBasis).toFixed(2));
+    const projectedUpsideFromSpot =
+      vectorType === 'SHORT'
+        ? Number((marketValue - projectedValue).toFixed(2))
+        : Number((projectedValue - marketValue).toFixed(2));
 
     totalCostBasis += costBasis;
     totalMarketValue += marketValue;
@@ -79,6 +111,7 @@ export async function enrichPositions(
 
     return {
       ...pos,
+      vectorType,
       name: eq?.name ?? pos.symbol,
       sector: eq?.sector ?? 'Equity',
       livePrice,
@@ -95,6 +128,13 @@ export async function enrichPositions(
       projectedPlAtTarget,
       projectedUpsideFromSpot,
       weightPct: 0,
+      stopMode: risk?.stopMode ?? pos.stopMode ?? 'ATR',
+      stopCalc: risk?.stopCalc,
+      radarRecommendation: risk?.radarRecommendation,
+      radarScore: risk?.radarScore,
+      radarReasonTag: risk?.radarReasonTag,
+      instFlowStatus: risk?.instFlowStatus,
+      lastSampledAt: risk?.lastSampledAt,
     };
   });
 
@@ -106,7 +146,9 @@ export async function enrichPositions(
     }))
     .sort((a, b) => b.marketValue - a.marketValue);
 
-  const totalUnrealizedPl = Number((totalMarketValue - totalCostBasis).toFixed(2));
+  const totalUnrealizedPl = Number(
+    enriched.reduce((sum, r) => sum + r.unrealizedPl, 0).toFixed(2)
+  );
   const totalUnrealizedPlPct =
     totalCostBasis > 0 ? Number(((totalUnrealizedPl / totalCostBasis) * 100).toFixed(2)) : 0;
   const projectedUpsideDollar = Number((projectedValueAtTarget - totalMarketValue).toFixed(2));
@@ -132,6 +174,33 @@ export async function enrichPositions(
   };
 }
 
+async function buildFullPortfolioPayload(
+  userId: string,
+  positions: PortfolioPosition[],
+  authenticated: boolean,
+  storage: ReturnType<ReturnType<typeof getUserPortfolioRepository>['getStorageInfo']>
+): Promise<{
+  positions: EnrichedPortfolioPosition[];
+  summary: PortfolioSummary;
+  portfolioRisk: PortfolioRiskAnalysis;
+  entitlement: UserEntitlement;
+  authenticated: boolean;
+  storage: typeof storage;
+}> {
+  const riskBundle = await enrichPortfolioWithRiskAndMonitor(userId, positions, {
+    runMonitorSweep: false,
+  });
+  const { enriched, summary } = await enrichPositions(positions, riskBundle.riskByPositionId);
+  return {
+    positions: enriched,
+    summary,
+    portfolioRisk: riskBundle.portfolioRisk,
+    entitlement: riskBundle.entitlement,
+    authenticated,
+    storage,
+  };
+}
+
 export async function GET(req: Request) {
   const session = getSessionFromRequest(req);
   const userId = session?.userId ?? 'guest';
@@ -141,13 +210,8 @@ export async function GET(req: Request) {
 
   if (!storage.persistent) {
     const positions = cookiePositions ?? (await repo.listPositions(userId));
-    const { enriched, summary } = await enrichPositions(positions);
-    return jsonWithCompliance({
-      positions: enriched,
-      summary,
-      authenticated: Boolean(session),
-      storage,
-    });
+    const payload = await buildFullPortfolioPayload(userId, positions, Boolean(session), storage);
+    return jsonWithCompliance(payload);
   }
 
   let dbPositions = await repo.listPositions(userId);
@@ -166,26 +230,12 @@ export async function GET(req: Request) {
       }
     }
     if (migrated) dbPositions = await repo.listPositions(userId);
-    const { enriched, summary } = await enrichPositions(dbPositions);
-    return jsonWithCompliance(
-      {
-        positions: enriched,
-        summary,
-        authenticated: Boolean(session),
-        storage,
-      },
-      200,
-      { 'Set-Cookie': clearPositionsCookieHeader() }
-    );
+    const payload = await buildFullPortfolioPayload(userId, dbPositions, Boolean(session), storage);
+    return jsonWithCompliance(payload, 200, { 'Set-Cookie': clearPositionsCookieHeader() });
   }
 
-  const { enriched, summary } = await enrichPositions(dbPositions);
-  return jsonWithCompliance({
-    positions: enriched,
-    summary,
-    authenticated: Boolean(session),
-    storage,
-  });
+  const payload = await buildFullPortfolioPayload(userId, dbPositions, Boolean(session), storage);
+  return jsonWithCompliance(payload);
 }
 
 export async function POST(req: Request) {
@@ -196,6 +246,11 @@ export async function POST(req: Request) {
     shares?: number;
     avgCost?: number;
     notes?: string;
+    vectorType?: VectorType;
+    stopMode?: StopMode;
+    atrMultiplier?: number;
+    fixedTrailPct?: number;
+    activeStopLoss?: number;
   };
 
   const symbol = (body.symbol || '').trim().toUpperCase();
@@ -216,7 +271,6 @@ export async function POST(req: Request) {
   const storage = repo.getStorageInfo();
 
   if (session) {
-    // Ensure user exists in DB even on cold serverless starts
     await repo.upsertUser({
       email: session.email,
       name: session.name,
@@ -230,6 +284,42 @@ export async function POST(req: Request) {
     shares,
     avgCost,
     notes: body.notes ?? '',
+  });
+
+  // Persist initial Long/Short vector & trailing stop profile for this position
+  const store = getScannerStore();
+  const existingProfile = await store.getPositionProfile(saved.id);
+  const vectorType: VectorType =
+    body.vectorType === 'SHORT'
+      ? 'SHORT'
+      : body.vectorType === 'LONG'
+        ? 'LONG'
+        : (existingProfile?.vectorType ?? 'LONG');
+  await store.upsertPositionProfile({
+    positionId: saved.id,
+    userId,
+    symbol,
+    vectorType,
+    extremePriceSinceEntry: existingProfile?.extremePriceSinceEntry ?? avgCost,
+    activeStopLoss:
+      typeof body.activeStopLoss === 'number' && body.activeStopLoss > 0
+        ? Number(body.activeStopLoss.toFixed(2))
+        : (existingProfile?.activeStopLoss ?? null),
+    recommendedStopLoss: existingProfile?.recommendedStopLoss ?? null,
+    stopMode:
+      body.stopMode === 'FIXED_PCT' || body.stopMode === 'PROFIT_TIERS' || body.stopMode === 'ATR'
+        ? body.stopMode
+        : (existingProfile?.stopMode ?? 'ATR'),
+    atrMultiplier:
+      typeof body.atrMultiplier === 'number' && body.atrMultiplier >= 0.5
+        ? body.atrMultiplier
+        : (existingProfile?.atrMultiplier ?? 2.0),
+    fixedTrailPct:
+      typeof body.fixedTrailPct === 'number' && body.fixedTrailPct >= 1
+        ? body.fixedTrailPct
+        : (existingProfile?.fixedTrailPct ?? 8.0),
+    lockedProfitPct: existingProfile?.lockedProfitPct ?? 0,
+    updatedAt: new Date().toISOString(),
   });
 
   if (!storage.persistent) {
@@ -249,6 +339,7 @@ export async function POST(req: Request) {
         shares: totalShares,
         avgCost: weightedAvg,
         notes: body.notes?.trim() || prev.notes,
+        vectorType,
         updatedAt: now,
       };
     } else {
@@ -260,21 +351,22 @@ export async function POST(req: Request) {
           shares,
           avgCost,
           notes: (body.notes ?? '').trim(),
+          vectorType,
           createdAt: now,
           updatedAt: now,
         },
         ...base,
       ];
     }
-    const { enriched, summary } = await enrichPositions(next);
+    const payload = await buildFullPortfolioPayload(userId, next, Boolean(session), storage);
     return jsonWithCompliance(
-      { position: saved, positions: enriched, summary, storage },
+      { position: saved, ...payload },
       201,
       { 'Set-Cookie': buildPositionsCookieHeader(next) }
     );
   }
 
   const all = await repo.listPositions(userId);
-  const { enriched, summary } = await enrichPositions(all);
-  return jsonWithCompliance({ position: saved, positions: enriched, summary, storage }, 201);
+  const payload = await buildFullPortfolioPayload(userId, all, Boolean(session), storage);
+  return jsonWithCompliance({ position: saved, ...payload }, 201);
 }

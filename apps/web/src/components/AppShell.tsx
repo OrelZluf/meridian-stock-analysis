@@ -10,17 +10,19 @@ import {
   Bookmark,
   Briefcase,
   CandlestickChart,
+  Check,
   Filter,
   List,
   LogIn,
   LogOut,
+  Radar,
   RefreshCw,
   Search,
   ShieldCheck,
   Users,
   X,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, type ClientNotificationItem } from '@/lib/api';
 import { useAuth } from './AuthProvider';
 import { useLiveFeed } from './LiveFeedProvider';
 import { useLanguage } from './LanguageProvider';
@@ -57,10 +59,39 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     Array<{ symbol: string; name: string; exchange: string; sector: string }>
   >([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<ClientNotificationItem[]>([]);
+  const [notifUnread, setNotifUnread] = useState(0);
   const [selectedWatchlistId, setSelectedWatchlistId] = useState<string>('');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const mobileSearchWrapRef = useRef<HTMLDivElement>(null);
+  const notifWrapRef = useRef<HTMLDivElement>(null);
+
+  const loadNotifications = async () => {
+    try {
+      const res = await api.getNotifications();
+      setNotifications(res.notifications);
+      setNotifUnread(res.unreadCount);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    void loadNotifications();
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (notifWrapRef.current && !notifWrapRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [notifOpen]);
 
   useEffect(() => {
     if (!selectedWatchlistId && watchlists.length > 0) {
@@ -94,6 +125,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchOpen(true);
+        return;
+      }
       if (
         e.key === '/' &&
         document.activeElement?.tagName !== 'INPUT' &&
@@ -519,18 +556,120 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <RefreshCw size={14} className={isRefreshing ? 'spin' : ''} />
           </button>
 
-          <a
-            href="/watchlists#alerts"
-            id="alerts-bell-link"
-            className="alert-btn hide-mobile"
-            aria-label={t('navWatchlists')}
-            title={t('navWatchlists')}
-          >
-            <Bell size={15} />
-            {unreadAlertCount > 0 && (
-              <span className="alert-badge">{unreadAlertCount}</span>
+          <div style={{ position: 'relative' }} ref={notifWrapRef}>
+            <button
+              type="button"
+              id="alerts-bell-link"
+              className="alert-btn"
+              onClick={() => {
+                const next = !notifOpen;
+                setNotifOpen(next);
+                if (next) void loadNotifications();
+              }}
+              aria-label={t('notificationsTitle')}
+              title={t('notificationsTitle')}
+            >
+              <Bell size={15} />
+              {unreadAlertCount + notifUnread > 0 && (
+                <span className="alert-badge">{unreadAlertCount + notifUnread}</span>
+              )}
+            </button>
+
+            {notifOpen && (
+              <div className="notif-popover" id="notification-center-popover" role="dialog" aria-label={t('notificationsTitle')}>
+                <div className="notif-popover-header">
+                  <strong style={{ fontSize: 12.5 }}>{t('notificationsTitle')}</strong>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    {notifUnread > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ fontSize: 10.5, height: 24, padding: '0 6px' }}
+                        onClick={() => {
+                          void api.markNotificationsRead().then((r) => {
+                            setNotifications(r.notifications);
+                            setNotifUnread(r.unreadCount);
+                          });
+                        }}
+                      >
+                        {t('notificationsMarkAllRead')}
+                      </button>
+                    )}
+                    <a
+                      href="/watchlists#alerts"
+                      className="btn btn-sm"
+                      style={{ fontSize: 10.5, height: 24, padding: '0 6px' }}
+                      onClick={() => setNotifOpen(false)}
+                    >
+                      {t('navWatchlistsShort')}
+                    </a>
+                  </div>
+                </div>
+                <div className="notif-popover-list">
+                  {notifications.length === 0 ? (
+                    <div className="text-muted" style={{ padding: 14, fontSize: 11.5 }}>
+                      {t('notificationsEmpty')}
+                    </div>
+                  ) : (
+                    notifications.slice(0, 8).map((n) => (
+                      <div
+                        key={n.notificationId}
+                        className={`notif-item ${!n.readAt ? 'unread' : ''}`}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, alignItems: 'center' }}>
+                          <span className="mono" style={{ fontWeight: 700, fontSize: 12 }}>
+                            {n.ticker}
+                          </span>
+                          <span
+                            className={`pill ${
+                              n.severity === 'CRITICAL'
+                                ? 'pill-down'
+                                : n.severity === 'HIGH'
+                                  ? 'pill-fair'
+                                  : 'pill-info'
+                            }`}
+                            style={{ fontSize: 9.5 }}
+                          >
+                            {n.triggerType.replace(/_/g, ' ')}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 11.5, marginTop: 3, lineHeight: 1.35 }}>{n.body}</div>
+                        <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                          {n.triggerType === 'STOP_UPGRADE' && n.positionId && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              style={{ height: 24, fontSize: 10.5, padding: '0 7px' }}
+                              onClick={() => {
+                                const recStop = Number(n.payload?.recommendedStop);
+                                void api
+                                  .applyRecommendedStop(
+                                    n.positionId!,
+                                    Number.isFinite(recStop) && recStop > 0 ? recStop : undefined,
+                                    n.notificationId
+                                  )
+                                  .then(() => loadNotifications());
+                              }}
+                            >
+                              <Check size={11} /> {t('confirmStopUpgradeBtn')}
+                            </button>
+                          )}
+                          <a
+                            href={n.deepLink}
+                            className="btn btn-sm"
+                            style={{ height: 24, fontSize: 10.5, padding: '0 7px' }}
+                            onClick={() => setNotifOpen(false)}
+                          >
+                            Open →
+                          </a>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
             )}
-          </a>
+          </div>
 
           {user ? (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -638,6 +777,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <span className="rail-link-left">
                 <CandlestickChart size={14} />
                 <span>{t('navTerminal')}</span>
+              </span>
+            </a>
+            <a
+              href="/radar"
+              id="nav-radar"
+              className={`rail-link ${pathname === '/radar' ? 'active' : ''}`}
+            >
+              <span className="rail-link-left">
+                <Radar size={14} />
+                <span>{t('navRadar')}</span>
+              </span>
+              <span className="pill pill-up" style={{ padding: '0 5px', fontSize: 9.5 }}>
+                L/S
               </span>
             </a>
             <a
@@ -838,6 +990,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         >
           <CandlestickChart size={17} />
           <span>{t('navTerminalShort')}</span>
+        </a>
+        <a
+          href="/radar"
+          id="mobile-nav-radar"
+          className={`mobile-tab ${pathname === '/radar' ? 'active' : ''}`}
+        >
+          <Radar size={17} />
+          <span>{t('navRadarShort')}</span>
         </a>
         <a
           href="/screener"

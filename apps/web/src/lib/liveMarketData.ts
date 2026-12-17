@@ -342,7 +342,7 @@ async function fetchCandlesForTimeframe(
       ? 5 * 86400_000
       : timeframe === '1h'
         ? 28 * 86400_000
-        : 220 * 86400_000;
+        : 390 * 86400_000;
   const interval = timeframe === '1D' ? '1d' : timeframe;
 
   try {
@@ -353,7 +353,17 @@ async function fetchCandlesForTimeframe(
         interval: interval as '15m' | '1h' | '1d',
       },
       { validateResult: false }
-    )) as { quotes?: Array<{ date: Date | string; open?: number; high?: number; low?: number; close?: number; volume?: number }> };
+    )) as {
+      quotes?: Array<{
+        date: Date | string;
+        open?: number;
+        high?: number;
+        low?: number;
+        close?: number;
+        adjclose?: number;
+        volume?: number;
+      }>;
+    };
 
     const bars: OHLCVBar[] = [];
     for (const q of chart.quotes ?? []) {
@@ -366,16 +376,25 @@ async function fetchCandlesForTimeframe(
       ) {
         continue;
       }
+      // Apply split-adjusted ratio on 1D bars to prevent artificial MA/RSI/ATR jumps (Section 7)
+      const adjRatio =
+        timeframe === '1D' &&
+        typeof q.adjclose === 'number' &&
+        Number.isFinite(q.adjclose) &&
+        q.adjclose > 0 &&
+        q.close > 0
+          ? q.adjclose / q.close
+          : 1;
       bars.push({
         timestamp: q.date instanceof Date ? q.date.toISOString() : new Date(q.date).toISOString(),
-        open: round2(q.open),
-        high: round2(q.high),
-        low: round2(q.low),
-        close: round2(q.close),
+        open: round2(q.open * adjRatio),
+        high: round2(q.high * adjRatio),
+        low: round2(q.low * adjRatio),
+        close: round2(q.close * adjRatio),
         volume: Math.max(0, Math.round(q.volume ?? 0)),
       });
     }
-    return bars.slice(-140);
+    return bars.slice(timeframe === '1D' ? -260 : -140);
   } catch (err) {
     console.error(`[Meridian LiveData] Chart ${symbol} ${timeframe} error:`, err);
     return [];
@@ -927,4 +946,67 @@ export function recomputeIndicatorsFromCandles(
   rvol: number
 ) {
   return computeTechnicalSnapshot(candles, timeframe, rvol);
+}
+
+export interface LiveNewsItem {
+  title: string;
+  publisher: string;
+  publishedAt: string;
+  link?: string;
+}
+
+const newsCache = new Map<string, { fetchedAt: number; items: LiveNewsItem[] }>();
+const NEWS_TTL_MS = 15 * 60_000;
+
+export async function fetchLiveTickerNews(
+  symbol: string,
+  count = 8
+): Promise<LiveNewsItem[]> {
+  const sym = symbol.trim().toUpperCase();
+  const cached = newsCache.get(sym);
+  if (cached && Date.now() - cached.fetchedAt < NEWS_TTL_MS) {
+    return cached.items;
+  }
+
+  try {
+    const res = (await yf.search(
+      sym,
+      { quotesCount: 0, newsCount: count },
+      { validateResult: false }
+    )) as {
+      news?: Array<{
+        title?: string;
+        publisher?: string;
+        providerPublishTime?: number | Date;
+        link?: string;
+      }>;
+    };
+
+    const items: LiveNewsItem[] = [];
+    for (const n of res?.news ?? []) {
+      const title = String(n.title ?? '').trim();
+      if (!title) continue;
+      const rawTime = n.providerPublishTime;
+      const publishedAt =
+        rawTime instanceof Date
+          ? rawTime.toISOString()
+          : typeof rawTime === 'number'
+            ? new Date(rawTime > 1e12 ? rawTime : rawTime * 1000).toISOString()
+            : new Date().toISOString();
+      items.push({
+        title,
+        publisher: String(n.publisher ?? 'Market Wire'),
+        publishedAt,
+        link: typeof n.link === 'string' ? n.link : undefined,
+      });
+    }
+    newsCache.set(sym, { fetchedAt: Date.now(), items });
+    return items;
+  } catch {
+    return cached?.items ?? [];
+  }
+}
+
+export async function fetchDailyAdjustedCandles(symbol: string): Promise<OHLCVBar[]> {
+  return fetchCandlesForTimeframe(symbol.trim().toUpperCase(), '1D');
 }

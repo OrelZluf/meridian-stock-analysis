@@ -23,6 +23,17 @@ import {
   computeMarketConfidence,
   classifySignalMatrix,
   computeWeightedAnalystAnalysis,
+  DEFAULT_SCANNER_CONFIG,
+  normalizeScannerWeights,
+  computeATRSeries,
+  computeRollingStdDevPct,
+  computeInstitutionalFlow,
+  scoreNewsHeadlines,
+  computeMarketBreadth,
+  evaluateStockForVector,
+  calculateDynamicStop,
+  computePearsonCorrelation,
+  analyzePortfolioRisk,
 } from './index.js';
 
 test('Spread (%) formula computes exact upside, fair value, overvalued, and edge cases', () => {
@@ -314,3 +325,376 @@ test('Weighted price target, Quality Spread, Market Confidence (45/30/25), and S
     'consensus_weakness'
   );
 });
+
+function makeSyntheticBars(
+  count: number,
+  startPrice: number,
+  dailyDriftPct: number,
+  dailyRangePct = 1.6,
+  closeBias = 0.65
+) {
+  const bars = [];
+  let price = startPrice;
+  const now = Date.now();
+  for (let i = 0; i < count; i++) {
+    const open = Number(price.toFixed(2));
+    const move = 1 + dailyDriftPct / 100 + Math.sin(i * 1.15) * 0.011;
+    const close = Number(Math.max(1, open * move).toFixed(2));
+    const halfRange = Math.max(open, close) * (dailyRangePct / 200);
+    const low = Number(Math.max(0.5, Math.min(open, close) - halfRange * closeBias).toFixed(2));
+    const high = Number((Math.max(open, close) + halfRange * (1 - closeBias)).toFixed(2));
+    bars.push({
+      timestamp: new Date(now - (count - i) * 86_400_000).toISOString(),
+      open,
+      high,
+      low,
+      close,
+      volume: 2_500_000 + (i % 5) * 200_000,
+    });
+    price = close;
+  }
+  return bars;
+}
+
+test('Daily Scanner: Dual-Vector Gates (MA200, Liquidity) & 40/30/20/10 weighted scoring', () => {
+  const norm = normalizeScannerWeights({
+    weightTarget: 50,
+    weightRsi: 30,
+    weightVolatility: 10,
+    weightNews: 10,
+  });
+  assert.equal(Number((norm.weightTarget + norm.weightRsi + norm.weightVolatility + norm.weightNews).toFixed(2)), 1);
+
+  // Uptrend stock pulling back slightly to healthy RSI (35-55) above MA200
+  const bullBars = makeSyntheticBars(220, 100, 0.12, 1.8, 0.8);
+  // Add a mild 3-day cool-off then 2-day support bounce so RSI is in 40-55 sweet spot with accumulation
+  for (let i = bullBars.length - 5; i < bullBars.length; i++) {
+    const prev = bullBars[i - 1].close;
+    const isBounce = i >= bullBars.length - 2;
+    bullBars[i].open = prev;
+    bullBars[i].close = Number((prev * (isBounce ? 1.004 : 0.994)).toFixed(2));
+    bullBars[i].high = Number((Math.max(prev, bullBars[i].close) * 1.003).toFixed(2));
+    bullBars[i].low = Number((Math.min(prev, bullBars[i].close) * 0.994).toFixed(2));
+  }
+  const bullLast = bullBars[bullBars.length - 1].close;
+
+  const longRes = evaluateStockForVector(
+    {
+      ticker: 'BULL',
+      name: 'Bull Corp',
+      sector: 'Technology',
+      closePrice: bullLast,
+      changePct: 0.6,
+      marketCapB: 120,
+      avgVolume: 4_000_000,
+      analystCount: 24,
+      consensusTarget: Number((bullLast * 1.38).toFixed(2)),
+      weightedTarget: Number((bullLast * 1.42).toFixed(2)),
+      marketConfidenceScore: 82,
+      bars1D: bullBars,
+      newsHeadlines: [
+        {
+          title: 'Bull Corp beats earnings estimates and raises guidance on strong demand',
+          publisher: 'Reuters',
+          publishedAt: new Date().toISOString(),
+          sentiment: 0.9,
+          isMaterial: true,
+        },
+      ],
+    },
+    'LONG',
+    DEFAULT_SCANNER_CONFIG,
+    'RISK_ON'
+  );
+
+  assert.equal(longRes.aboveMa200, true);
+  assert.equal(longRes.gateCheck.passedAll, true);
+  assert.ok(longRes.finalScore >= 70, `Expected high long score, got ${longRes.finalScore}`);
+  assert.equal(longRes.recommendation, 'BUY');
+
+  // Downtrend stock below MA200 with negative target gap -> passes SHORT gate, fails LONG gate
+  const bearBars = makeSyntheticBars(220, 200, -0.15, 2.0, 0.2);
+  // Add a 6-day dead-cat bounce inside downtrend so RSI rebounds toward 55-70 while still well below MA200
+  for (let i = bearBars.length - 6; i < bearBars.length; i++) {
+    const prev = bearBars[i - 1].close;
+    bearBars[i].open = prev;
+    bearBars[i].close = Number((prev * 1.012).toFixed(2));
+    bearBars[i].high = Number((prev * 1.015).toFixed(2));
+    bearBars[i].low = Number((prev * 0.996).toFixed(2));
+  }
+  const bearLast = bearBars[bearBars.length - 1].close;
+
+  const longBlocked = evaluateStockForVector(
+    {
+      ticker: 'BEAR',
+      name: 'Bear Corp',
+      sector: 'Retail',
+      closePrice: bearLast,
+      changePct: -1.4,
+      marketCapB: 25,
+      avgVolume: 3_000_000,
+      analystCount: 15,
+      consensusTarget: Number((bearLast * 0.85).toFixed(2)),
+      recentDowngrades14d: 2,
+      bars1D: bearBars,
+    },
+    'LONG',
+    DEFAULT_SCANNER_CONFIG,
+    'RISK_OFF'
+  );
+  assert.equal(longBlocked.gateCheck.ma200Passed, false);
+  assert.notEqual(longBlocked.recommendation, 'BUY');
+
+  const shortRes = evaluateStockForVector(
+    {
+      ticker: 'BEAR',
+      name: 'Bear Corp',
+      sector: 'Retail',
+      closePrice: bearLast,
+      changePct: -1.4,
+      marketCapB: 25,
+      avgVolume: 3_000_000,
+      analystCount: 15,
+      consensusTarget: Number((bearLast * 0.85).toFixed(2)),
+      recentDowngrades14d: 2,
+      bars1D: bearBars,
+      newsHeadlines: [
+        {
+          title: 'Bear Corp cuts guidance and warns of weak demand amid investigation',
+          publisher: 'Bloomberg',
+          publishedAt: new Date().toISOString(),
+          sentiment: -0.9,
+          isMaterial: true,
+        },
+      ],
+    },
+    'SHORT',
+    DEFAULT_SCANNER_CONFIG,
+    'RISK_OFF'
+  );
+  assert.equal(shortRes.gateCheck.ma200Passed, true);
+  assert.ok(shortRes.finalScore >= 70, `Expected high short score, got ${shortRes.finalScore}`);
+  assert.equal(shortRes.recommendation, 'SELL');
+});
+
+test('Daily Scanner: Guardrails veto overbought longs, imminent earnings & Strict Institutional Distribution', () => {
+  // Sharp rally pushing RSI > 72 -> Overbought brake must cap BUY to HOLD
+  const hotBars = makeSyntheticBars(220, 100, 0.45, 1.5, 0.85);
+  const hotLast = hotBars[hotBars.length - 1].close;
+  const overboughtRes = evaluateStockForVector(
+    {
+      ticker: 'HOT',
+      name: 'Hot Tech',
+      sector: 'Technology',
+      closePrice: hotLast,
+      changePct: 2.1,
+      marketCapB: 80,
+      avgVolume: 5_000_000,
+      analystCount: 20,
+      consensusTarget: Number((hotLast * 1.45).toFixed(2)),
+      bars1D: hotBars,
+    },
+    'LONG',
+    DEFAULT_SCANNER_CONFIG,
+    'RISK_ON'
+  );
+  assert.ok(overboughtRes.guardrailsTriggered.includes('OVERBOUGHT_BRAKE'));
+  assert.equal(overboughtRes.recommendation, 'HOLD');
+
+  // Imminent earnings (3 days away) must block new BUY
+  const calmBars = makeSyntheticBars(220, 100, 0.08, 1.4, 0.75);
+  const calmLast = calmBars[calmBars.length - 1].close;
+  const earnRes = evaluateStockForVector(
+    {
+      ticker: 'EARN',
+      name: 'Earn Corp',
+      sector: 'Healthcare',
+      closePrice: calmLast,
+      changePct: 0.4,
+      marketCapB: 40,
+      avgVolume: 2_000_000,
+      analystCount: 16,
+      consensusTarget: Number((calmLast * 1.4).toFixed(2)),
+      daysToEarnings: 3,
+      bars1D: calmBars,
+    },
+    'LONG',
+    DEFAULT_SCANNER_CONFIG,
+    'RISK_ON'
+  );
+  assert.ok(earnRes.guardrailsTriggered.includes('EARNINGS_IMMINENT_BRAKE'));
+  assert.notEqual(earnRes.recommendation, 'BUY');
+
+  // Strict vs Advisory mode on Institutional Distribution
+  const distFlow = {
+    ...computeInstitutionalFlow('DIST', calmBars),
+    flowStatus: 'CONFIRMED_DISTRIBUTION' as const,
+  };
+  const strictDist = evaluateStockForVector(
+    {
+      ticker: 'DIST',
+      name: 'Dist Corp',
+      sector: 'Technology',
+      closePrice: calmLast,
+      changePct: 0.2,
+      marketCapB: 50,
+      avgVolume: 3_000_000,
+      analystCount: 18,
+      consensusTarget: Number((calmLast * 1.45).toFixed(2)),
+      bars1D: calmBars,
+    },
+    'LONG',
+    { ...DEFAULT_SCANNER_CONFIG, confirmationMode: 'STRICT', rsiOverbought: 85 },
+    'RISK_ON',
+    'daily',
+    distFlow
+  );
+  assert.equal(strictDist.confirmationBadge, 'INST_DISTRIBUTION_WARNING');
+  assert.equal(strictDist.recommendation, 'HOLD');
+});
+
+test('News Sentiment NLP deduplicates headlines and inverts score cleanly for Short vector', () => {
+  const now = new Date().toISOString();
+  const raw = [
+    { title: 'Acme Corp cuts guidance and warns of weak quarterly revenue', publisher: 'A', publishedAt: now },
+    { title: 'Acme Corp cuts guidance and warns of weak quarterly revenue!', publisher: 'B', publishedAt: now },
+  ];
+  const longNews = scoreNewsHeadlines(raw, 'LONG', 14);
+  const shortNews = scoreNewsHeadlines(raw, 'SHORT', 14);
+
+  assert.equal(longNews.newsCount14d, 1); // deduplicated
+  assert.ok(longNews.newsScore <= 25);
+  assert.ok(shortNews.newsScore >= 75);
+  assert.equal(longNews.adverseMaterialEvent, true);
+  assert.equal(shortNews.adverseMaterialEvent, false);
+});
+
+test('Market Breadth computes A/D ratio, % above MA50/MA200, sector breadth & RISK_ON / RISK_OFF regimes', () => {
+  const upBars = makeSyntheticBars(220, 100, 0.15, 1.5, 0.8);
+  const inputs = Array.from({ length: 10 }, (_, idx) => ({
+    ticker: `UP${idx}`,
+    name: `Up ${idx}`,
+    sector: idx < 5 ? 'Technology' : 'Financials',
+    closePrice: upBars[upBars.length - 1].close,
+    changePct: 1.2,
+    marketCapB: 50,
+    avgVolume: 3_000_000,
+    analystCount: 12,
+    consensusTarget: 160,
+    bars1D: upBars,
+  }));
+  const breadth = computeMarketBreadth(inputs, 'SP500');
+  assert.equal(breadth.advancingCount, 10);
+  assert.equal(breadth.decliningCount, 0);
+  assert.equal(breadth.pctAboveMa50, 100);
+  assert.equal(breadth.pctAboveMa200, 100);
+  assert.equal(breadth.breadthRegime, 'RISK_ON');
+  assert.equal(breadth.sectorBreadth.length, 2);
+});
+
+test('Dynamic Trailing Stop-Loss enforces Ratchet Rule across ATR, Fixed% & Profit Tiers (Long & Short)', () => {
+  // Long ATR Chandelier: Entry $100, ATR $4, K=2 -> Initial Stop $92. Peak rises to $130 -> Stop = $122
+  const longAtr = calculateDynamicStop({
+    vectorType: 'LONG',
+    entryPrice: 100,
+    currentPrice: 128,
+    extremePriceSinceEntry: 130,
+    currentActiveStop: 92,
+    atr14: 4,
+    analystTarget: 140,
+    stopMode: 'ATR',
+    atrMultiplier: 2,
+  });
+  assert.equal(longAtr.initialStopLoss, 92);
+  assert.equal(longAtr.recommendedStopLoss, 122);
+  assert.equal(longAtr.shouldUpgradeStop, true);
+  assert.equal(longAtr.lockedProfitPct, 22);
+  assert.equal(longAtr.riskRewardRatio, 5);
+  assert.equal(longAtr.riskRewardStatus, 'FAVORABLE');
+
+  // Ratchet Rule check: even if price pulls back & currentActiveStop is already $125, Long stop NEVER moves down!
+  const ratchetCheck = calculateDynamicStop({
+    vectorType: 'LONG',
+    entryPrice: 100,
+    currentPrice: 126,
+    extremePriceSinceEntry: 130,
+    currentActiveStop: 125,
+    atr14: 4,
+    stopMode: 'ATR',
+    atrMultiplier: 2,
+  });
+  assert.equal(ratchetCheck.recommendedStopLoss, 125);
+
+  // Profit Tiers: +12% -> Auto-Breakeven; +38% -> 1.2x ATR tight lock
+  const tier1 = calculateDynamicStop({
+    vectorType: 'LONG',
+    entryPrice: 100,
+    currentPrice: 112,
+    extremePriceSinceEntry: 112,
+    currentActiveStop: 92,
+    atr14: 7,
+    stopMode: 'PROFIT_TIERS',
+  });
+  assert.equal(tier1.recommendedStopLoss, 100); // Breakeven floor
+
+  const tier3 = calculateDynamicStop({
+    vectorType: 'LONG',
+    entryPrice: 100,
+    currentPrice: 138,
+    extremePriceSinceEntry: 138,
+    currentActiveStop: 100,
+    atr14: 5,
+    stopMode: 'PROFIT_TIERS',
+  });
+  assert.equal(tier3.recommendedStopLoss, 132); // 138 - 1.2*5 = 132
+
+  // Short Fixed % Trailing: Entry $100, Trough $80, 8% trail -> Stop = $86.40 (locks +13.6% profit)
+  const shortFixed = calculateDynamicStop({
+    vectorType: 'SHORT',
+    entryPrice: 100,
+    currentPrice: 82,
+    extremePriceSinceEntry: 80,
+    currentActiveStop: 108,
+    atr14: 4,
+    stopMode: 'FIXED_PCT',
+    fixedTrailPct: 8,
+  });
+  assert.equal(shortFixed.recommendedStopLoss, 86.4);
+  assert.equal(shortFixed.lockedProfitPct, 13.6);
+  assert.equal(shortFixed.shouldUpgradeStop, true);
+});
+
+test('Portfolio Risk Engine detects Sector Concentration (>30% cap) and 60-day Pairwise Correlation (>0.80)', () => {
+  const sharedBars = makeSyntheticBars(80, 100, 0.1, 1.8, 0.6);
+  const correlatedBars = sharedBars.map((b, i) => ({
+    ...b,
+    close: Number((b.close * 1.5 + (i % 2 === 0 ? 0.05 : -0.05)).toFixed(2)),
+  }));
+  const atrSeries = computeATRSeries(sharedBars, 14);
+  assert.ok((atrSeries[atrSeries.length - 1] ?? 0) > 0);
+  const sd = computeRollingStdDevPct(sharedBars.map((b) => b.close), 21);
+  assert.ok(sd.stdDevPct >= 0);
+
+  const r = computePearsonCorrelation(
+    sharedBars.map((b) => b.close),
+    correlatedBars.map((b) => b.close),
+    60
+  );
+  assert.ok(r > 0.95, `Expected high correlation > 0.95, got ${r}`);
+
+  const analysis = analyzePortfolioRisk(
+    [
+      { id: 'p1', symbol: 'NVDA', sector: 'Technology', vectorType: 'LONG', marketValue: 6000, bars1D: sharedBars },
+      { id: 'p2', symbol: 'AMD', sector: 'Technology', vectorType: 'LONG', marketValue: 2000, bars1D: correlatedBars },
+      { id: 'p3', symbol: 'JPM', sector: 'Financials', vectorType: 'LONG', marketValue: 2000 },
+    ],
+    30
+  );
+
+  assert.equal(analysis.concentrationWarnings.length, 1);
+  assert.equal(analysis.concentrationWarnings[0].sector, 'Technology');
+  assert.equal(analysis.concentrationWarnings[0].grossWeightPct, 80);
+  assert.equal(analysis.correlationWarnings.length, 1);
+  assert.equal(analysis.correlationWarnings[0].isHighRisk, true);
+});
+

@@ -27,7 +27,13 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: 'Meridian | Stock Price vs. Analyst Target & Analysis Platform',
   description:
-    'Real-time institutional stock price vs. Wall Street analyst consensus spread analysis, multi-factor screening, technical indicators, fundamental health, and deterministic AI synthesis.',
+    'Real-time institutional stock price vs. Wall Street analyst consensus spread analysis, daily dual-vector Long/Short stock radar, dynamic trailing stop-loss, institutional flow, and market breadth.',
+  manifest: '/manifest.json',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'Meridian',
+  },
 };
 
 export default function RootLayout({

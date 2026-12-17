@@ -1,0 +1,17 @@
+{
+  "name": "Meridian | Dual-Vector Stock Radar & Institutional Terminal",
+  "short_name": "Meridian",
+  "description": "Daily Dual-Vector (Long/Short) Stock Scanner, Weighted Analyst Targets, Dynamic Trailing Stop-Loss, Institutional Flow & Market Breadth.",
+  "start_url": "/radar",
+  "display": "standalone",
+  "background_color": "#0b111a",
+  "theme_color": "#0f1722",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/favicon.ico",
+      "sizes": "64x64 32x32 24x24 16x16",
+      "type": "image/x-icon"
+    }
+  ]
+}

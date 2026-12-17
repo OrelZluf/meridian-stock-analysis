@@ -295,7 +295,7 @@ test.describe('08 · Mobile Touch Interactive Workflows (390x844, hasTouch)', ()
     await msftRow.locator('button[title="Edit"]').scrollIntoViewIfNeeded();
     await msftRow.locator('button[title="Edit"]').tap();
     await msftRow.locator('input').first().fill('6');
-    await msftRow.locator('button.btn-primary').tap();
+    await msftRow.locator('td:last-child button.btn-primary').tap();
     await expect(msftRow).toContainText('6');
 
     // Delete position & sign out cleanly
