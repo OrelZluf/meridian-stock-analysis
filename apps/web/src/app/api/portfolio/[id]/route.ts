@@ -1,6 +1,7 @@
 import { getSessionFromRequest } from '@/lib/auth';
 import { jsonWithCompliance } from '@/lib/serverEngine';
 import { getUserPortfolioRepository } from '@/lib/userPortfolioDb';
+import { getScannerStore } from '@/lib/scannerDb';
 import {
   buildPositionsCookieHeader,
   readPositionsFromCookie,
@@ -8,6 +9,27 @@ import {
 import { enrichPositions } from '../route';
 
 export const dynamic = 'force-dynamic';
+
+async function resetProfileOnCostChange(
+  positionId: string,
+  userId: string,
+  symbol: string,
+  newAvgCost: number
+) {
+  const store = getScannerStore();
+  const existing = await store.getPositionProfile(positionId);
+  if (!existing) return;
+  await store.upsertPositionProfile({
+    ...existing,
+    userId,
+    symbol: symbol.toUpperCase(),
+    extremePriceSinceEntry: newAvgCost,
+    activeStopLoss: null,
+    recommendedStopLoss: null,
+    lockedProfitPct: 0,
+    updatedAt: new Date().toISOString(),
+  });
+}
 
 export async function PATCH(
   req: Request,
@@ -46,6 +68,9 @@ export async function PATCH(
     const nextList = [...base];
     nextList[idx] = updated;
     await repo.updatePosition(id, userId, patch).catch(() => {});
+    if (nextAvg !== prev.avgCost) {
+      await resetProfileOnCostChange(id, userId, updated.symbol, nextAvg);
+    }
     const { enriched, summary } = await enrichPositions(nextList);
     return jsonWithCompliance(
       { position: updated, positions: enriched, summary, storage },
@@ -54,9 +79,18 @@ export async function PATCH(
     );
   }
 
+  const prevPositions = await repo.listPositions(userId);
+  const prevMatch = prevPositions.find((p) => p.id === id);
   const updated = await repo.updatePosition(id, userId, patch);
   if (!updated) {
     return jsonWithCompliance({ error: 'Position not found.' }, 404);
+  }
+  if (
+    typeof patch.avgCost === 'number' &&
+    patch.avgCost > 0 &&
+    (!prevMatch || prevMatch.avgCost !== updated.avgCost)
+  ) {
+    await resetProfileOnCostChange(id, userId, updated.symbol, updated.avgCost);
   }
   const all = await repo.listPositions(userId);
   const { enriched, summary } = await enrichPositions(all);
@@ -80,6 +114,7 @@ export async function DELETE(
       return jsonWithCompliance({ error: 'Position not found.' }, 404);
     }
     await repo.deletePosition(id, userId).catch(() => {});
+    await getScannerStore().deletePositionProfile(id).catch(() => {});
     const { enriched, summary } = await enrichPositions(nextList);
     return jsonWithCompliance(
       { deleted: true, id, positions: enriched, summary, storage },
@@ -92,6 +127,7 @@ export async function DELETE(
   if (!ok) {
     return jsonWithCompliance({ error: 'Position not found.' }, 404);
   }
+  await getScannerStore().deletePositionProfile(id).catch(() => {});
   const all = await repo.listPositions(userId);
   const { enriched, summary } = await enrichPositions(all);
   return jsonWithCompliance({ deleted: true, id, positions: enriched, summary, storage });

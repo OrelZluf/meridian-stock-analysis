@@ -83,6 +83,7 @@ function PortfolioContent() {
   const [customTicker, setCustomTicker] = useState('');
   const [shares, setShares] = useState('10');
   const [avgCost, setAvgCost] = useState('');
+  const [costTouched, setCostTouched] = useState(false);
   const [notes, setNotes] = useState('');
   const [vectorType, setVectorType] = useState<VectorType>('LONG');
   const [stopMode, setStopMode] = useState<StopMode>('ATR');
@@ -110,13 +111,40 @@ function PortfolioContent() {
     void loadPortfolio();
   }, [loadPortfolio, syncVersion, user?.id]);
 
-  // Pre-fill average buy price with live spot when switching dropdown ticker if empty
+  // Pre-fill average buy price with live spot for dropdown ticker when untouched
   useEffect(() => {
-    if (!avgCost && equities.length > 0) {
+    if (!customTicker.trim() && !costTouched && equities.length > 0) {
       const match = equities.find((e) => e.symbol === tickerSelect);
       if (match) setAvgCost(match.tick.lastPrice.toFixed(2));
     }
-  }, [tickerSelect, equities, avgCost]);
+  }, [tickerSelect, customTicker, costTouched, equities]);
+
+  // When user types a custom ticker (e.g., HMR), fetch its live price so dropdown price isn't left stale
+  useEffect(() => {
+    const clean = customTicker.trim().toUpperCase();
+    if (!clean || !/^[A-Z0-9.-]{1,10}$/.test(clean)) return;
+    if (costTouched) return;
+    const known = equities.find((e) => e.symbol === clean);
+    if (known) {
+      setAvgCost(known.tick.lastPrice.toFixed(2));
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void api
+        .getEquityDetail(clean)
+        .then((res) => {
+          if (!cancelled && res.equity?.tick?.lastPrice) {
+            setAvgCost(res.equity.tick.lastPrice.toFixed(2));
+          }
+        })
+        .catch(() => {});
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [customTicker, costTouched, equities]);
 
   const storageBadgeText = useMemo(() => {
     if (!storage) return t('dbBackendSqliteLocal');
@@ -154,6 +182,7 @@ function PortfolioContent() {
       if (res.entitlement) setEntitlement(res.entitlement);
       if (res.storage) setStorage(res.storage);
       setCustomTicker('');
+      setCostTouched(false);
       setNotes('');
       flashFeedback(`${t('positionSavedToast')}: ${symbol}`);
     } finally {
@@ -551,6 +580,7 @@ function PortfolioContent() {
                 onChange={(e) => {
                   const sym = e.target.value;
                   setTickerSelect(sym);
+                  setCostTouched(false);
                   const found = equities.find((eq) => eq.symbol === sym);
                   if (found) setAvgCost(found.tick.lastPrice.toFixed(2));
                 }}
@@ -569,7 +599,11 @@ function PortfolioContent() {
                 id="pos-custom-ticker"
                 type="text"
                 value={customTicker}
-                onChange={(e) => setCustomTicker(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                  const nextSym = e.target.value.toUpperCase();
+                  setCustomTicker(nextSym);
+                  setCostTouched(false);
+                }}
                 placeholder="COIN, ARM..."
               />
             </div>
@@ -608,7 +642,10 @@ function PortfolioContent() {
                 min="0.01"
                 required
                 value={avgCost}
-                onChange={(e) => setAvgCost(e.target.value)}
+                onChange={(e) => {
+                  setCostTouched(true);
+                  setAvgCost(e.target.value);
+                }}
               />
             </div>
 

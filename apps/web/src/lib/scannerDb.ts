@@ -1502,7 +1502,8 @@ export async function enrichPortfolioWithRiskAndMonitor(
     const currentPrice = detail?.tick.lastPrice ?? pos.avgCost;
     const bars1D = detail?.candles['1D'] ?? [];
     const atrSeries = computeATRSeries(bars1D, 14);
-    const atr14 = atrSeries[atrSeries.length - 1] ?? Number(Math.max(0.25, currentPrice * 0.024).toFixed(2));
+    const atr14 =
+      atrSeries[atrSeries.length - 1] ?? Number(Math.max(0.01, currentPrice * 0.024).toFixed(2));
 
     let profile = await store.getPositionProfile(pos.id);
     const vectorType: VectorType = profile?.vectorType ?? pos.vectorType ?? 'LONG';
@@ -1510,19 +1511,51 @@ export async function enrichPortfolioWithRiskAndMonitor(
     const atrMultiplier = profile?.atrMultiplier ?? pos.atrMultiplier ?? 2.0;
     const fixedTrailPct = profile?.fixedTrailPct ?? pos.fixedTrailPct ?? 8.0;
 
-    // Update extreme peak/trough monotonically
-    const prevExtreme = profile?.extremePriceSinceEntry ?? pos.extremePriceSinceEntry ?? Math.max(pos.avgCost, currentPrice);
+    // Self-heal corrupted/stale risk profiles (e.g. if avgCost was edited from $140 down to $1.41
+    // or a previous symbol's pre-filled price polluted extremePriceSinceEntry / activeStopLoss)
+    const maxBarHigh = bars1D.length > 0 ? Math.max(...bars1D.map((b) => b.high)) : currentPrice;
+    const minBarLow = bars1D.length > 0 ? Math.min(...bars1D.map((b) => b.low)) : currentPrice;
+    const maxValidPrice = Math.max(pos.avgCost, currentPrice, maxBarHigh);
+    const minValidPrice = Math.max(0.01, Math.min(pos.avgCost, currentPrice, minBarLow));
+
+    const profileCorrupted = Boolean(
+      profile &&
+        (profile.symbol !== sym ||
+          (vectorType === 'LONG' &&
+            (profile.extremePriceSinceEntry > maxValidPrice * 1.05 ||
+              (profile.activeStopLoss !== null && profile.activeStopLoss > maxValidPrice * 1.05))) ||
+          (vectorType === 'SHORT' &&
+            (profile.extremePriceSinceEntry < minValidPrice * 0.95 ||
+              (profile.activeStopLoss !== null &&
+                (profile.activeStopLoss > maxValidPrice * 2.5 ||
+                  profile.activeStopLoss < minValidPrice * 0.2)))))
+    );
+
+    const safePrevExtreme = profileCorrupted
+      ? vectorType === 'LONG'
+        ? Math.max(pos.avgCost, currentPrice)
+        : Math.min(pos.avgCost, currentPrice)
+      : (profile?.extremePriceSinceEntry ??
+        pos.extremePriceSinceEntry ??
+        (vectorType === 'LONG'
+          ? Math.max(pos.avgCost, currentPrice)
+          : Math.min(pos.avgCost, currentPrice)));
+
     const nextExtreme =
       vectorType === 'LONG'
-        ? Math.max(pos.avgCost, prevExtreme, currentPrice)
-        : Math.min(pos.avgCost, prevExtreme, currentPrice);
+        ? Math.max(pos.avgCost, safePrevExtreme, currentPrice)
+        : Math.min(pos.avgCost, safePrevExtreme, currentPrice);
+
+    const safeActiveStop = profileCorrupted
+      ? null
+      : (profile?.activeStopLoss ?? pos.activeStopLoss ?? null);
 
     const stopCalc = calculateDynamicStop({
       vectorType,
       entryPrice: pos.avgCost,
       currentPrice,
       extremePriceSinceEntry: nextExtreme,
-      currentActiveStop: profile?.activeStopLoss ?? pos.activeStopLoss ?? null,
+      currentActiveStop: safeActiveStop,
       atr14,
       analystTarget: detail?.consensus.targetMean ?? null,
       stopMode,

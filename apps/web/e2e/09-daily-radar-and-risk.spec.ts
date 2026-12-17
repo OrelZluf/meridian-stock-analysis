@@ -165,4 +165,43 @@ test.describe('09 · Daily Dual-Vector Radar, Institutional Flow, Trailing Stop-
     await page.click('#btn-toggle-premium-tier');
     await page.click('#topbar-logout-btn');
   });
+
+  test('47. Regression: Low-priced stock (HMR ~$1.41) stop-loss self-heals & resets when avgCost is edited from $140 to $1.41', async ({
+    page,
+  }) => {
+    await page.goto('/login');
+    await page.fill('#demo-email', 'hmr.regression@gmail.com');
+    await page.fill('#demo-name', 'HMR Regression');
+    await page.click('#btn-demo-signin');
+    await page.waitForURL(/\/portfolio/);
+
+    // Simulate user accidentally saving HMR with a stale $140 avgCost, then editing it inline to $1.41
+    await page.fill('#pos-custom-ticker', 'HMR');
+    await page.fill('#pos-shares', '3000');
+    await page.fill('#pos-avg-cost', '140');
+    await page.click('#btn-save-position');
+    const hmrRow = page.locator('tbody tr', { hasText: 'HMR' });
+    await expect(hmrRow).toBeVisible();
+
+    // Edit avgCost from 140 -> 1.41
+    await hmrRow.locator('button[title="Edit"]').click();
+    await hmrRow.locator('input').nth(1).fill('1.41');
+    await hmrRow.locator('td:last-child button.btn-primary').click();
+
+    // Verify stop-loss recalculated cleanly to < $1.41 (never > $100!)
+    const portfolioData = await page.evaluate(async () => {
+      const r = await fetch('/api/portfolio');
+      return r.json();
+    });
+    const hmrPos = (portfolioData.positions ?? []).find((p: { symbol: string }) => p.symbol === 'HMR');
+    expect(hmrPos).toBeTruthy();
+    expect(hmrPos.avgCost).toBeCloseTo(1.41, 2);
+    expect(hmrPos.stopCalc.activeStopLoss).toBeGreaterThan(0);
+    expect(hmrPos.stopCalc.activeStopLoss).toBeLessThan(2.5);
+    expect(hmrPos.stopCalc.recommendedStopLoss).toBeLessThan(2.5);
+
+    // Clean up
+    await page.getByRole('button', { name: 'Delete HMR' }).click();
+    await page.click('#topbar-logout-btn');
+  });
 });
