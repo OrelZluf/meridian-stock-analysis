@@ -3,6 +3,7 @@ import type {
   AlertEvent,
   AlertRule,
   AlertRuleType,
+  BacktestHorizonDays,
   DailyScanResult,
   DataMode,
   EquityDetail,
@@ -10,6 +11,7 @@ import type {
   InstitutionalFlowSummary,
   MarketBreadthSnapshot,
   PortfolioRiskAnalysis,
+  ScannerBacktestReport,
   ScannerHorizon,
   ScannerUserConfig,
   ScreenerFilters,
@@ -411,6 +413,28 @@ export const api = {
       body: JSON.stringify({ deviceToken, platform }),
     }),
 
+  sendTestAlertDispatch: () =>
+    apiFetch<{
+      ok: boolean;
+      notification: ClientNotificationItem | null;
+      channels: { inApp: string; webhook: string; email: string };
+      entitlement: ClientUserEntitlement;
+    }>('/api/notifications/test-dispatch', { method: 'POST' }),
+
+  runScannerBacktest: (params?: {
+    config?: Partial<ScannerUserConfig>;
+    universe?: 'SP500_NDX100' | 'NDX100';
+    horizons?: BacktestHorizonDays[];
+  }) =>
+    apiFetch<{
+      report: ScannerBacktestReport;
+      config: ScannerUserConfig;
+      universe: string;
+    }>('/api/scanner/backtest', {
+      method: 'POST',
+      body: JSON.stringify(params ?? {}),
+    }),
+
   // Manager Dashboard (orelz16@gmail.com only)
   getManagerOverview: () => apiFetch<ManagerOverviewResponse>('/api/manager/overview'),
 
@@ -492,6 +516,11 @@ export interface ClientUserEntitlement {
   quietHoursEnd: string | null;
   minStopUpgradePct: number;
   enabledTriggers: string[];
+  mutedTickers?: string[];
+  webhookUrl?: string | null;
+  webhookAlertsEnabled?: boolean;
+  emailAlertsAddress?: string | null;
+  emailAlertsEnabled?: boolean;
   subscriptionExpiresAt: string | null;
   updatedAt: string;
 }

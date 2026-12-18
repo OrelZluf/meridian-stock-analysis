@@ -242,4 +242,237 @@ test.describe('09 · Daily Dual-Vector Radar, Institutional Flow, Trailing Stop-
     await page.getByRole('button', { name: 'Delete HMR' }).click();
     await page.click('#topbar-logout-btn');
   });
+
+  test('48. Full Spec APIs: Scanner History, 30/60/90d Backtest, Positions Stop Lifecycle, Push Devices, Mark Read & PWA Manifest', async ({
+    request,
+  }) => {
+    // 1. PWA Manifest availability
+    const manifestRes = await request.get('/manifest.json');
+    expect(manifestRes.status()).toBe(200);
+    const manifest = await manifestRes.json();
+    expect(manifest.short_name).toBe('Meridian');
+    expect(manifest.display).toBe('standalone');
+    expect(manifest.start_url).toBe('/radar');
+
+    // 2. Scanner ticker history endpoint
+    const histRes = await request.get('/api/scanner/history/NVDA');
+    expect(histRes.status()).toBe(200);
+    const histJson = await histRes.json();
+    expect(histJson.ticker).toBe('NVDA');
+    expect(Array.isArray(histJson.history)).toBe(true);
+
+    // 3. 30/60/90-day Long/Short Backtesting & Optimal Weight Calibration API
+    const btRes = await request.post('/api/scanner/backtest', {
+      data: { universe: 'NDX100', horizons: [30, 60, 90] },
+    });
+    expect(btRes.status()).toBe(200);
+    const bt = await btRes.json();
+    expect(bt.report.horizons).toEqual([30, 60, 90]);
+    expect(bt.report.longMetrics.length).toBe(3);
+    expect(bt.report.shortMetrics.length).toBe(3);
+    expect(bt.report.weightOptimization.length).toBe(4);
+    expect(bt.report.recommendedProfile.isRecommended).toBe(true);
+
+    // 4. Sign in via Demo Auth to verify /api/positions PUT, stop-recommendation, apply-recommended-stop, devices & test-dispatch gate
+    const authRes = await request.post('/api/auth/demo', {
+      data: { email: 'api.spec.check@gmail.com', name: 'API Spec Check' },
+    });
+    expect(authRes.status()).toBe(200);
+
+    // FREE tier test-dispatch must return 403 PREMIUM_REQUIRED
+    await request.put('/api/notifications/preferences', {
+      data: { subscriptionTier: 'FREE', monitoringEnabled: false },
+    });
+    const freeTestRes = await request.post('/api/notifications/test-dispatch');
+    expect(freeTestRes.status()).toBe(403);
+
+    // Create position via POST /api/positions, update risk profile via PUT /api/positions, fetch & apply stop recommendation
+    const posRes = await request.post('/api/positions', {
+      data: { symbol: 'NVDA', shares: 10, avgCost: 50, vectorType: 'LONG', stopMode: 'ATR' },
+    });
+    expect(posRes.status()).toBe(201);
+    const posJson = await posRes.json();
+    const posId: string = posJson.position.id;
+    expect(posId).toBeTruthy();
+
+    const putPosRes = await request.put('/api/positions', {
+      data: { positionId: posId, stopMode: 'PROFIT_TIERS', atrMultiplier: 1.8 },
+    });
+    expect(putPosRes.status()).toBe(200);
+
+    const stopRecRes = await request.get(`/api/positions/${encodeURIComponent(posId)}/stop-recommendation`);
+    expect(stopRecRes.status()).toBe(200);
+    const stopRec = await stopRecRes.json();
+    expect(stopRec.stopRecommendation.recommendedStopLoss).toBeGreaterThan(50);
+
+    const applyRes = await request.post(`/api/positions/${encodeURIComponent(posId)}/apply-recommended-stop`, {
+      data: { activeStopLoss: stopRec.stopRecommendation.recommendedStopLoss },
+    });
+    expect(applyRes.status()).toBe(200);
+    const applyJson = await applyRes.json();
+    expect(applyJson.applied).toBe(true);
+    expect(applyJson.activeStopLoss).toBeCloseTo(stopRec.stopRecommendation.recommendedStopLoss, 2);
+
+    // Push device register + delete, and PATCH /api/notifications mark all read
+    const token = `e2e-web-push-${Date.now()}`;
+    const regRes = await request.post('/api/notifications/devices', {
+      data: { deviceToken: token, platform: 'WEB_PUSH' },
+    });
+    expect([200, 201]).toContain(regRes.status());
+    const delDevRes = await request.delete('/api/notifications/devices', {
+      data: { deviceToken: token },
+    });
+    expect(delDevRes.status()).toBe(200);
+
+    const readRes = await request.patch('/api/notifications', { data: {} });
+    expect(readRes.status()).toBe(200);
+    const readJson = await readRes.json();
+    expect(readJson.unreadCount).toBe(0);
+
+    // Clean up position & logout
+    await request.delete(`/api/portfolio/${encodeURIComponent(posId)}`);
+    await request.post('/api/auth/logout');
+  });
+
+  test('49. Radar Calibration Toggles, Sliders, Backtest (30/60/90d) Lab, Apply Optimal Weights & Drawer Quick Actions', async ({
+    page,
+  }) => {
+    await page.goto('/radar');
+    await expect(page.locator('#radar-results-table tbody tr').first()).toBeVisible();
+
+    // Target source toggle (Weighted <-> Consensus) & Threshold Gate + Confirmation filter chips
+    await page.click('#desk-target-consensus');
+    await expect(page.locator('#desk-target-consensus')).toHaveClass(/selected/);
+    await page.click('#desk-target-weighted');
+    await expect(page.locator('#desk-target-weighted')).toHaveClass(/selected/);
+
+    await page.click('#desk-gate-ma150');
+    await page.click('#desk-gate-bb');
+    await page.click('#desk-toggle-inst');
+    await page.click('#desk-toggle-breadth');
+    // Restore toggles
+    await page.click('#desk-gate-ma150');
+    await page.click('#desk-gate-bb');
+    await page.click('#desk-toggle-inst');
+    await page.click('#desk-toggle-breadth');
+
+    // Adjust Weight Target slider and confirm 4-parameter sum remains locked at 100%
+    await page.locator('#desk-slider-weightTarget').fill('50');
+    await page.locator('#desk-slider-weightTarget').dispatchEvent('change');
+    await expect(page.locator('#desk-weight-sum')).toHaveText('100%');
+
+    // Open Backtest (30/60/90d) tab and verify Long/Short 30/60/90d cards, Weight Calibration Ranking & Sample Trades
+    await page.click('#radar-tab-backtest');
+    await expect(page.locator('#radar-backtest-panel')).toBeVisible();
+    await expect(page.locator('#backtest-long-cards .backtest-card')).toHaveCount(3);
+    await expect(page.locator('#backtest-short-cards .backtest-card')).toHaveCount(3);
+    await expect(page.locator('#backtest-weight-opt')).toContainText('OPTIMAL');
+    await expect(page.locator('#backtest-trades-table tbody tr').first()).toBeVisible();
+
+    // Click Apply Optimal Weights
+    await page.click('#btn-apply-optimal-weights');
+    await expect(page.locator('#btn-apply-optimal-weights')).toContainText(/Applied/i);
+    await expect(page.locator('#desk-weight-sum')).toHaveText('100%');
+
+    // Verify Deep Link /radar?ticker=NVDA&tab=risk opens Drawer directly to Risk Calculator & Quick Actions work
+    await page.goto('/radar?ticker=NVDA&tab=risk');
+    await expect(page.locator('#radar-explainability-drawer')).toBeVisible();
+    await expect(page.locator('#risk-initial-stop-val')).toContainText('$');
+    await page.click('#drawer-btn-add-watchlist');
+    await expect(page.locator('#radar-explainability-drawer')).toContainText(/watchlist/i);
+    await page.click('#drawer-btn-open-position');
+    await expect(page.locator('#radar-explainability-drawer')).toContainText(/saved to Portfolio/i);
+    await page.click('#btn-close-radar-drawer');
+  });
+
+  test('50. Portfolio One-Tap Stop Upgrade, 60d Correlation, Quiet Hours / Mute / Webhook / Email Settings & Notification Read', async ({
+    page,
+  }) => {
+    await page.goto('/login');
+    await page.fill('#demo-email', 'e2e.fullrisk@gmail.com');
+    await page.fill('#demo-name', 'Full Risk Investor');
+    await page.click('#btn-demo-signin');
+    await page.waitForURL(/\/portfolio/);
+
+    // Ensure clean slate even if a prior interrupted run left holdings behind
+    await page.evaluate(async () => {
+      const r = await fetch('/api/portfolio');
+      const j = await r.json();
+      for (const p of j.positions ?? []) {
+        await fetch(`/api/portfolio/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+      }
+    });
+    await page.reload();
+
+    await expect(page.locator('#btn-toggle-premium-tier')).toBeEnabled();
+    const tierText = await page.locator('#portfolio-tier-badge').textContent();
+    if (!tierText?.includes('PREMIUM')) {
+      await page.click('#btn-toggle-premium-tier');
+      await expect(page.locator('#portfolio-tier-badge')).toContainText('PREMIUM');
+    }
+
+    // Add NVDA ($50 entry -> triggers Stop Upgrade) and AMD ($60 entry -> 2 tech holdings for 60d Correlation pair)
+    await page.selectOption('#pos-ticker-select', 'NVDA');
+    await page.selectOption('#pos-vector-select', 'LONG');
+    await page.selectOption('#pos-stop-mode-select', 'PROFIT_TIERS');
+    await page.fill('#pos-shares', '10');
+    await page.fill('#pos-avg-cost', '50');
+    await page.click('#btn-save-position');
+
+    await page.selectOption('#pos-ticker-select', 'AMD');
+    await page.selectOption('#pos-vector-select', 'LONG');
+    await page.selectOption('#pos-stop-mode-select', 'ATR');
+    await page.fill('#pos-shares', '10');
+    await page.fill('#pos-avg-cost', '60');
+    await page.click('#btn-save-position');
+
+    await expect(page.locator('#portfolio-risk-panel')).toBeVisible();
+    await expect(page.locator('#portfolio-risk-panel')).toContainText(/r=/);
+
+    // Click One-Tap Upgrade Stop on NVDA and verify stop upgrades cleanly
+    const nvdaUpgradeBtn = page.locator('[data-upgrade-stop-symbol="NVDA"]');
+    await expect(nvdaUpgradeBtn).toBeVisible();
+    await nvdaUpgradeBtn.click();
+    await expect(page.locator('#portfolio-save-feedback')).toContainText(/Stop upgraded/i);
+    await expect(nvdaUpgradeBtn).toBeHidden();
+
+    // Configure Alert Preferences: Quiet Hours, Min Delta, Muted Ticker, Triggers, Webhook & Email, persist across reload
+    await page.click('#btn-toggle-alert-settings');
+    await expect(page.locator('#portfolio-alert-settings-panel')).toBeVisible();
+    await page.fill('#pref-quiet-start', '22:00');
+    await page.fill('#pref-quiet-end', '07:00');
+    await page.fill('#pref-min-upgrade-pct', '2');
+    await page.fill('#pref-muted-tickers', 'AMD');
+    await page.fill('#pref-webhook-url', 'https://example.com/meridian-hook');
+    await page.fill('#pref-email-address', 'e2e.fullrisk@gmail.com');
+    await page.check('#pref-email-enabled');
+    await page.click('#btn-save-alert-prefs');
+    await expect(page.locator('#portfolio-save-feedback')).toContainText(/saved/i);
+
+    await page.reload();
+    await expect(page.locator('#btn-toggle-alert-settings')).toBeVisible();
+    await page.click('#btn-toggle-alert-settings');
+    await expect(page.locator('#pref-quiet-start')).toHaveValue('22:00');
+    await expect(page.locator('#pref-quiet-end')).toHaveValue('07:00');
+    await expect(page.locator('#pref-muted-tickers')).toHaveValue('AMD');
+
+    // Enable Web Push + Send Test Dispatch -> verify Notification Center Popover receives test alert & mark read
+    await page.click('#btn-enable-web-push');
+    await expect(page.locator('#btn-enable-web-push')).toHaveClass(/btn-active/);
+    await page.click('#btn-test-alert-dispatch');
+    await expect(page.locator('#portfolio-save-feedback')).toContainText(/Test dispatch sent/i);
+
+    await page.click('#alerts-bell-link');
+    await expect(page.locator('#notification-center-popover')).toBeVisible();
+    await expect(page.locator('#notification-center-popover')).toContainText(/Test dispatch/i);
+    await page.locator('#notification-center-popover').getByRole('button', { name: /Mark All Read/i }).click();
+    await page.click('#alerts-bell-link');
+
+    // Clean up both holdings, downgrade back to Standard & sign out
+    await page.getByRole('button', { name: 'Delete NVDA' }).click();
+    await page.getByRole('button', { name: 'Delete AMD' }).click();
+    await page.click('#btn-toggle-premium-tier');
+    await page.click('#topbar-logout-btn');
+  });
 });
+

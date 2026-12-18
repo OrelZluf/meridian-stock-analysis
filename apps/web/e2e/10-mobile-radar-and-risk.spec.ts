@@ -117,4 +117,106 @@ test.describe('10 · Mobile Touch Dual-Vector Radar, Bottom Sheet Calibration & 
     await page.locator('#btn-toggle-premium-tier').tap();
     await page.locator('#topbar-logout-btn').tap();
   });
+
+  test('51. Mobile Backtesting (30/60/90d) Lab, Apply Optimal Weights & Deep-Link Risk Drawer (ENG & HEB RTL, 0px overflow)', async ({
+    page,
+  }) => {
+    await page.goto('/radar');
+    await expect(page.locator('#radar-tab-backtest')).toBeVisible();
+    await page.locator('#radar-tab-backtest').tap();
+    await expect(page.locator('#radar-backtest-panel')).toBeVisible();
+    await expect(page.locator('#backtest-long-cards .backtest-card')).toHaveCount(3);
+    await expect(page.locator('#backtest-short-cards .backtest-card')).toHaveCount(3);
+    await assertNoHorizontalOverflow(page, 'Mobile Backtest Lab ENG');
+
+    await page.locator('#btn-apply-optimal-weights').scrollIntoViewIfNeeded();
+    await page.locator('#btn-apply-optimal-weights').tap();
+    await expect(page.locator('#btn-apply-optimal-weights')).toContainText(/Applied/i);
+
+    // Verify HEB RTL 0px overflow on Backtest Lab & restore ENG
+    await page.locator('#lang-btn-he').tap();
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+    await assertNoHorizontalOverflow(page, 'Mobile Backtest Lab HEB RTL');
+    await page.locator('#lang-btn-en').tap();
+
+    // Deep link directly into Risk Calculator tab on mobile & tap Quick Add Watchlist
+    await page.goto('/radar?ticker=NVDA&tab=risk');
+    await expect(page.locator('#radar-explainability-drawer')).toBeVisible();
+    await expect(page.locator('#risk-initial-stop-val')).toContainText('$');
+    await assertNoHorizontalOverflow(page, 'Mobile Deep-Link Risk Drawer');
+    await page.locator('#drawer-btn-add-watchlist').tap();
+    await expect(page.locator('#radar-explainability-drawer')).toContainText(/watchlist/i);
+    await page.locator('#btn-close-radar-drawer').tap();
+  });
+
+  test('52. Mobile Portfolio Position Cards, One-Tap Stop Upgrade, Sector Accordion & Quiet Hours / Webhook Settings (0px overflow)', async ({
+    page,
+  }) => {
+    await page.goto('/login');
+    await page.locator('#demo-email').fill('mob.fullrisk@gmail.com');
+    await page.locator('#demo-name').fill('Mobile Full Risk');
+    await page.locator('#btn-demo-signin').tap();
+    await page.waitForURL(/\/portfolio/);
+
+    await expect(page.locator('#btn-toggle-premium-tier')).toBeEnabled();
+    const tierText = await page.locator('#portfolio-tier-badge').textContent();
+    if (!tierText?.includes('PREMIUM')) {
+      await page.locator('#btn-toggle-premium-tier').tap();
+      await expect(page.locator('#portfolio-tier-badge')).toContainText('PREMIUM');
+    }
+
+    // Open Alert Settings on Mobile, configure Quiet Hours + Email & Send Test Dispatch
+    await page.locator('#btn-toggle-alert-settings').scrollIntoViewIfNeeded();
+    await page.locator('#btn-toggle-alert-settings').tap();
+    await expect(page.locator('#portfolio-alert-settings-panel')).toBeVisible();
+    await page.locator('#pref-quiet-start').fill('22:30');
+    await page.locator('#pref-quiet-end').fill('06:30');
+    await page.locator('#pref-muted-tickers').fill('TSLA');
+    await page.locator('#btn-save-alert-prefs').scrollIntoViewIfNeeded();
+    await page.locator('#btn-save-alert-prefs').tap();
+    await expect(page.locator('#portfolio-save-feedback')).toContainText(/saved/i);
+    await page.locator('#btn-test-alert-dispatch').tap();
+    await expect(page.locator('#portfolio-save-feedback')).toContainText(/Test dispatch sent/i);
+    await assertNoHorizontalOverflow(page, 'Mobile Alert Settings Open');
+
+    // Add NVDA LONG @ $50 -> verify Mobile Action Card + One-Tap Stop Upgrade + Sector Accordion
+    await page.selectOption('#pos-ticker-select', 'NVDA');
+    await page.selectOption('#pos-vector-select', 'LONG');
+    await page.selectOption('#pos-stop-mode-select', 'PROFIT_TIERS');
+    await page.locator('#pos-shares').fill('8');
+    await page.locator('#pos-avg-cost').fill('50');
+    await page.locator('#btn-save-position').scrollIntoViewIfNeeded();
+    await page.locator('#btn-save-position').tap();
+
+    const nvdaCard = page.locator('[data-portfolio-card="NVDA"]');
+    await expect(nvdaCard).toBeVisible();
+    await assertNoHorizontalOverflow(page, 'Mobile Position Card with Stop Upgrade Banner');
+
+    // Expand Mobile Sector Accordion
+    await page.locator('#btn-mobile-sector-accordion').scrollIntoViewIfNeeded();
+    await page.locator('#btn-mobile-sector-accordion').tap();
+    await expect(page.locator('#btn-mobile-sector-accordion')).toHaveAttribute('aria-expanded', 'true');
+    await assertNoHorizontalOverflow(page, 'Mobile Sector Accordion Expanded');
+
+    // Tap One-Tap Stop Upgrade inside NVDA Mobile Card
+    const mobUpgradeBtn = nvdaCard.locator('[data-mobile-upgrade-stop="NVDA"]');
+    await mobUpgradeBtn.scrollIntoViewIfNeeded();
+    await mobUpgradeBtn.tap();
+    await expect(page.locator('#portfolio-save-feedback')).toContainText(/Stop upgraded/i);
+    await expect(mobUpgradeBtn).toBeHidden();
+
+    // Verify HEB RTL 0px overflow & clean up
+    await page.locator('#lang-btn-he').tap();
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+    await assertNoHorizontalOverflow(page, 'Mobile Portfolio Cards HEB RTL');
+    await page.locator('#lang-btn-en').tap();
+
+    const delBtn = nvdaCard.getByRole('button', { name: 'Delete NVDA' });
+    await delBtn.scrollIntoViewIfNeeded();
+    await delBtn.tap();
+    await page.locator('#btn-toggle-premium-tier').scrollIntoViewIfNeeded();
+    await page.locator('#btn-toggle-premium-tier').tap();
+    await page.locator('#topbar-logout-btn').tap();
+  });
 });
+

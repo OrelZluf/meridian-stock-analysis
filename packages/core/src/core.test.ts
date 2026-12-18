@@ -36,6 +36,7 @@ import {
   analyzePortfolioRisk,
   SP500_NDX100_UNIVERSE,
   getUniverseByType,
+  runScannerBacktest,
 } from './index.js';
 
 test('Spread (%) formula computes exact upside, fair value, overvalued, and edge cases', () => {
@@ -715,5 +716,49 @@ test('547-Stock S&P 500 + Nasdaq 100 Universe Registry covers >=500 unique ticke
   assert.ok(ndx.length >= 100 && ndx.length < 150, `Expected 100-149 NDX100 tickers, got ${ndx.length}`);
   assert.ok(uniqueSymbols.has('NVDA') && uniqueSymbols.has('COST') && uniqueSymbols.has('JPM'));
 });
+
+test('Backtesting Engine (30/60/90d) evaluates Long & Short vectors independently and ranks optimal weight profiles', () => {
+  const upBars = makeSyntheticBars(220, 100, 0.14, 1.5, 0.75);
+  const downBars = makeSyntheticBars(220, 180, -0.14, 1.8, 0.25);
+
+  const syntheticInputs = [
+    ...Array.from({ length: 12 }, (_, idx) => ({
+      ticker: `LONG${idx}`,
+      name: `Long Leader ${idx}`,
+      sector: 'Technology',
+      closePrice: upBars[upBars.length - 1].close,
+      changePct: 0.5,
+      marketCapB: 80,
+      avgVolume: 4_000_000,
+      analystCount: 20,
+      consensusTarget: Number((upBars[upBars.length - 1].close * 1.4).toFixed(2)),
+      bars1D: upBars,
+    })),
+    ...Array.from({ length: 10 }, (_, idx) => ({
+      ticker: `SHRT${idx}`,
+      name: `Short Laggard ${idx}`,
+      sector: 'Consumer Discretionary',
+      closePrice: downBars[downBars.length - 1].close,
+      changePct: -0.6,
+      marketCapB: 25,
+      avgVolume: 3_000_000,
+      analystCount: 14,
+      consensusTarget: Number((downBars[downBars.length - 1].close * 0.85).toFixed(2)),
+      bars1D: downBars,
+    })),
+  ];
+
+  const report = runScannerBacktest(syntheticInputs, DEFAULT_SCANNER_CONFIG);
+  assert.deepEqual(report.horizons, [30, 60, 90]);
+  assert.equal(report.longMetrics.length, 3);
+  assert.equal(report.shortMetrics.length, 3);
+  assert.ok(report.longMetrics[1].totalSignals > 0);
+  assert.ok(report.longMetrics[1].avgReturnPct > 0);
+  assert.ok(report.shortMetrics[1].totalSignals > 0);
+  assert.ok(report.shortMetrics[1].avgReturnPct > 0);
+  assert.equal(report.weightOptimization.length, 4);
+  assert.equal(report.recommendedProfile.isRecommended, true);
+});
+
 
 

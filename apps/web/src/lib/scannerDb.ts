@@ -13,13 +13,16 @@ import {
   evaluateStockForVector,
   getUniverseByType,
   normalizeScannerWeights,
+  runScannerBacktest,
   SP500_NDX100_UNIVERSE,
+  type BacktestHorizonDays,
   type DailyScanResult,
   type InstitutionalFlowSummary,
   type MarketBreadthSnapshot,
   type OHLCVBar,
   type PortfolioRiskAnalysis,
   type ScannerAction,
+  type ScannerBacktestReport,
   type ScannerEquityInput,
   type ScannerHorizon,
   type ScannerNewsHeadline,
@@ -81,6 +84,11 @@ export interface UserEntitlement {
   quietHoursEnd: string | null;
   minStopUpgradePct: number;
   enabledTriggers: string[];
+  mutedTickers: string[];
+  webhookUrl: string | null;
+  webhookAlertsEnabled: boolean;
+  emailAlertsAddress: string | null;
+  emailAlertsEnabled: boolean;
   subscriptionExpiresAt: string | null;
   updatedAt: string;
 }
@@ -200,6 +208,11 @@ function defaultEntitlement(userId: string): UserEntitlement {
       'RISK_GUARDRAIL',
       'INSTITUTIONAL_FLOW_ALERT',
     ],
+    mutedTickers: [],
+    webhookUrl: null,
+    webhookAlertsEnabled: false,
+    emailAlertsAddress: null,
+    emailAlertsEnabled: false,
     subscriptionExpiresAt: null,
     updatedAt: new Date().toISOString(),
   };
@@ -2151,8 +2164,12 @@ export async function enrichPortfolioWithRiskAndMonitor(
       bars1D,
     });
 
-    // Background Monitoring Sweep with 3-point hysteresis & cooldown (Section 9.3 & 9.4)
-    if (options?.runMonitorSweep && entitlement.subscriptionTier === 'PREMIUM' && entitlement.monitoringEnabled) {
+    // Background Monitoring Sweep with 3-point hysteresis, quiet hours, per-ticker mute & cooldown (Section 9.3 & 9.4)
+    const mutedSet = new Set((entitlement.mutedTickers ?? []).map((t) => t.toUpperCase()));
+    const isMuted = mutedSet.has(sym.toUpperCase());
+    const inQuietHours = isWithinQuietHours(entitlement.quietHoursStart, entitlement.quietHoursEnd);
+
+    if (options?.runMonitorSweep && entitlement.subscriptionTier === 'PREMIUM' && entitlement.monitoringEnabled && !isMuted) {
       const prevState = await store.getMonitorState(pos.id);
       const cooldownUntil = new Date(Date.now() + 4 * 3_600_000).toISOString();
       const scoreDelta = prevState ? Math.abs(evalRes.finalScore - prevState.lastFinalScore) : 99;
@@ -2167,6 +2184,17 @@ export async function enrichPortfolioWithRiskAndMonitor(
         payload: Record<string, unknown>
       ) => {
         if (!entitlement.enabledTriggers.includes(triggerType)) return;
+        // Quiet hours suppress non-critical alerts; STOP_BREACH always bypasses quiet hours
+        if (inQuietHours && triggerType !== 'STOP_BREACH') return;
+        const dispatchChannels = await dispatchExternalAlert(entitlement, {
+          ticker: sym,
+          triggerType,
+          severity,
+          title,
+          body,
+          deepLink,
+          payload,
+        });
         const created = await store.addNotification({
           notificationId: `ntf-${crypto.randomBytes(5).toString('hex')}`,
           userId,
@@ -2177,7 +2205,7 @@ export async function enrichPortfolioWithRiskAndMonitor(
           title,
           body,
           deepLink,
-          payload,
+          payload: { ...payload, channels: dispatchChannels },
           deliveryStatus: 'DELIVERED',
           cooldownUntil: triggerType === 'STOP_BREACH' ? null : cooldownUntil,
           readAt: null,
@@ -2280,3 +2308,225 @@ export async function enrichPortfolioWithRiskAndMonitor(
     generatedNotifications,
   };
 }
+
+// === Quiet Hours, Safe External Webhook/Email Dispatch & 30/60/90d Backtesting ===
+
+function parseHhMmToMinutes(val: string | null | undefined): number | null {
+  if (!val) return null;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(val.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+export function isWithinQuietHours(
+  startHhMm: string | null | undefined,
+  endHhMm: string | null | undefined,
+  now = new Date()
+): boolean {
+  const s = parseHhMmToMinutes(startHhMm);
+  const e = parseHhMmToMinutes(endHhMm);
+  if (s === null || e === null || s === e) return false;
+  const cur = now.getHours() * 60 + now.getMinutes();
+  if (s < e) {
+    return cur >= s && cur < e;
+  }
+  // Overnight quiet window (e.g., 22:00 -> 07:00)
+  return cur >= s || cur < e;
+}
+
+function isSafeExternalWebhookUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    const host = u.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return null;
+    }
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+export async function dispatchExternalAlert(
+  entitlement: UserEntitlement,
+  event: {
+    ticker: string;
+    triggerType: MonitorTriggerType;
+    severity: NotificationLogItem['severity'];
+    title: string;
+    body: string;
+    deepLink: string;
+    payload: Record<string, unknown>;
+  }
+): Promise<{ inApp: string; webhook: string; email: string }> {
+  const channels = {
+    inApp: 'DELIVERED',
+    webhook: 'DISABLED',
+    email: 'DISABLED',
+  };
+
+  if (entitlement.webhookAlertsEnabled && entitlement.webhookUrl) {
+    const safeUrl = isSafeExternalWebhookUrl(entitlement.webhookUrl);
+    if (!safeUrl) {
+      channels.webhook = 'BLOCKED_INVALID_URL';
+    } else {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2500);
+        const res = await fetch(safeUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'User-Agent': 'Meridian-Alert-Engine/1.2' },
+          body: JSON.stringify({
+            source: 'meridian-radar',
+            timestamp: new Date().toISOString(),
+            ...event,
+          }),
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        channels.webhook = res.ok ? `SENT_${res.status}` : `FAILED_${res.status}`;
+      } catch {
+        channels.webhook = 'FAILED_TIMEOUT';
+      }
+    }
+  }
+
+  if (entitlement.emailAlertsEnabled && entitlement.emailAlertsAddress) {
+    const email = entitlement.emailAlertsAddress.trim();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      // Email digest queue logged in DB; if RESEND_API_KEY is configured, dispatches live via Resend API
+      const resendKey = process.env.RESEND_API_KEY?.trim();
+      if (resendKey) {
+        try {
+          const res = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: process.env.ALERT_EMAIL_FROM || 'alerts@meridian-radar.app',
+              to: [email],
+              subject: `[Meridian ${event.severity}] ${event.title}`,
+              text: `${event.body}\n\nOpen: ${event.deepLink}`,
+            }),
+          });
+          channels.email = res.ok ? 'SENT_LIVE' : `QUEUED_${res.status}`;
+        } catch {
+          channels.email = 'QUEUED_RETRY';
+        }
+      } else {
+        channels.email = `QUEUED_DIGEST:${email}`;
+      }
+    } else {
+      channels.email = 'INVALID_EMAIL';
+    }
+  }
+
+  return channels;
+}
+
+export async function sendTestAlertDispatch(userId: string): Promise<{
+  notification: NotificationLogItem | null;
+  channels: { inApp: string; webhook: string; email: string };
+  entitlement: UserEntitlement;
+}> {
+  const store = getScannerStore();
+  const entitlement = await store.getEntitlement(userId);
+  const nowIso = new Date().toISOString();
+  const title = 'Meridian Alert Channel Verification';
+  const body =
+    'Test dispatch from your Premium Portfolio Monitor (Web Push + Webhook + Email backup channels verified).';
+  const deepLink = '/portfolio';
+  const channels = await dispatchExternalAlert(entitlement, {
+    ticker: 'SYSTEM',
+    triggerType: 'STOP_UPGRADE',
+    severity: 'INFO',
+    title,
+    body,
+    deepLink,
+    payload: { test: true },
+  });
+
+  const created = await store.addNotification({
+    notificationId: `ntf-test-${crypto.randomBytes(4).toString('hex')}`,
+    userId,
+    positionId: null,
+    ticker: 'SYSTEM',
+    triggerType: 'STOP_UPGRADE',
+    severity: 'INFO',
+    title,
+    body,
+    deepLink,
+    payload: { test: true, channels },
+    deliveryStatus: 'DELIVERED',
+    cooldownUntil: null,
+    readAt: null,
+    createdAt: nowIso,
+  });
+
+  return { notification: created, channels, entitlement };
+}
+
+export async function runFullScannerBacktest(
+  userId: string,
+  options: {
+    configOverride?: Partial<ScannerUserConfig>;
+    universe?: 'SP500_NDX100' | 'NDX100';
+    horizons?: BacktestHorizonDays[];
+  } = {}
+): Promise<{ report: ScannerBacktestReport; config: ScannerUserConfig; universe: string }> {
+  const store = getScannerStore();
+  const savedCfg = await store.getConfig(userId);
+  const config: ScannerUserConfig = {
+    ...savedCfg,
+    ...(options.configOverride ?? {}),
+    ...normalizeScannerWeights({
+      ...savedCfg,
+      ...(options.configOverride ?? {}),
+    }),
+  };
+
+  const bundle = await hydrateFull500Universe(new Set<string>(), {
+    forceRefresh: false,
+    deepConsensusLimit: 0,
+  });
+
+  const uniFilter = options.universe ?? 'SP500_NDX100';
+  const allowedSet =
+    uniFilter === 'NDX100'
+      ? new Set(getUniverseByType('NDX100').map((c) => c.symbol))
+      : null;
+
+  const filteredInputs = allowedSet
+    ? bundle.inputs.filter((eq) => allowedSet.has(eq.ticker))
+    : bundle.inputs;
+
+  const breadth = computeMarketBreadth(filteredInputs, uniFilter === 'NDX100' ? 'NDX100' : 'SP500');
+  const report = runScannerBacktest(filteredInputs, config, {
+    horizons: options.horizons ?? [30, 60, 90],
+    breadthRegime: breadth.breadthRegime,
+    maxUniverse: 250,
+  });
+
+  return {
+    report,
+    config,
+    universe: uniFilter,
+  };
+}
+

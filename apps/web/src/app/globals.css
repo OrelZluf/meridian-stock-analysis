@@ -2311,3 +2311,106 @@ button {
     padding: 2px 1px;
   }
 }
+
+/* Backtesting 30/60/90d Lab & Weight Calibration */
+.backtest-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.backtest-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.backtest-opt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Portfolio Alert Preferences Grid & Mobile Sector Accordion */
+.portfolio-alert-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sector-accordion-body {
+  display: block;
+}
+
+/* Mobile Action-Focused Position Cards (<768px) */
+.portfolio-mobile-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+.portfolio-mobile-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px;
+}
+
+.portfolio-mobile-card.is-focused {
+  border-color: rgba(56, 189, 248, 0.6);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.portfolio-mob-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.portfolio-mob-stop-banner {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(15, 23, 34, 0.7);
+  border: 1px solid var(--border-subtle);
+}
+
+.portfolio-mob-stop-banner.is-upgrade {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.portfolio-mob-stop-banner.is-breach {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.09);
+}
+
+@media (max-width: 960px) {
+  .backtest-grid-3 {
+    grid-template-columns: 1fr;
+  }
+  .backtest-opt-grid {
+    grid-template-columns: 1fr;
+  }
+  .portfolio-alert-settings-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
+  .portfolio-alert-settings-grid {
+    grid-template-columns: 1fr;
+  }
+  .sector-accordion-body {
+    display: none;
+  }
+  .sector-accordion-body.is-open {
+    display: block;
+  }
+}
+

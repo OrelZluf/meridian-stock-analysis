@@ -68,7 +68,7 @@ test.describe('06 · Google Login, Portfolio & P/L Tracker, and Manager Console'
     // Clean up both positions & logout
     await page.getByRole('button', { name: 'Delete COIN' }).click();
     await page.getByRole('button', { name: 'Delete NVDA' }).click();
-    await expect(page.getByText(/No holdings added yet/i)).toBeVisible();
+    await expect(page.locator('tbody').getByText(/No holdings added yet/i)).toBeVisible();
     await page.click('#topbar-logout-btn');
   });
 

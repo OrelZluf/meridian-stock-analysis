@@ -286,23 +286,23 @@ test.describe('08 · Mobile Touch Interactive Workflows (390x844, hasTouch)', ()
     await expect(page.locator('#kpi-market-value')).not.toHaveText('$0.00');
     await assertNoHorizontalOverflow(page, 'Mobile Portfolio with MSFT holding');
 
-    // Reload to verify DB persistence on mobile
+    // Reload to verify DB persistence on mobile Position Card
     await page.reload();
-    const msftRow = page.locator('tbody tr', { hasText: 'MSFT' });
-    await expect(msftRow).toBeVisible();
+    const msftCard = page.locator('[data-portfolio-card="MSFT"]');
+    await expect(msftCard).toBeVisible();
 
-    // Inline edit shares -> 6
-    await msftRow.locator('button[title="Edit"]').scrollIntoViewIfNeeded();
-    await msftRow.locator('button[title="Edit"]').tap();
-    await msftRow.locator('input').first().fill('6');
-    await msftRow.locator('td:last-child button.btn-primary').tap();
-    await expect(msftRow).toContainText('6');
+    // Inline edit shares -> 6 inside Mobile Position Card
+    await msftCard.locator('button[title="Edit"]').scrollIntoViewIfNeeded();
+    await msftCard.locator('button[title="Edit"]').tap();
+    await msftCard.locator('input').first().fill('6');
+    await msftCard.locator('[data-mobile-save-edit="MSFT"]').tap();
+    await expect(msftCard).toContainText('6');
 
     // Delete position & sign out cleanly
-    const delBtn = page.getByRole('button', { name: 'Delete MSFT' });
+    const delBtn = msftCard.getByRole('button', { name: 'Delete MSFT' });
     await delBtn.scrollIntoViewIfNeeded();
     await delBtn.tap();
-    await expect(page.getByText(/No holdings added yet/i)).toBeVisible();
+    await expect(page.locator('#portfolio-mobile-cards')).toContainText(/No holdings added yet/i);
 
     await page.locator('#topbar-logout-btn').tap();
     await page.waitForURL(/\/login/);
@@ -323,7 +323,7 @@ test.describe('08 · Mobile Touch Interactive Workflows (390x844, hasTouch)', ()
     await page.locator('#pos-avg-cost').fill('160');
     await page.locator('#btn-save-position').scrollIntoViewIfNeeded();
     await page.locator('#btn-save-position').tap();
-    await expect(page.locator('tbody tr', { hasText: 'AAPL' })).toBeVisible();
+    await expect(page.locator('[data-portfolio-card="AAPL"]')).toBeVisible();
 
     // Switch to Manager account (orelz16@gmail.com)
     await page.locator('#topbar-logout-btn').tap();

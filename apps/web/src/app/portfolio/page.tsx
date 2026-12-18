@@ -8,14 +8,21 @@ import {
   Bell,
   Briefcase,
   Check,
+  ChevronDown,
+  ChevronUp,
   Crown,
   Database,
   Edit3,
   LogIn,
+  Mail,
   Plus,
   RefreshCw,
+  Send,
   ShieldAlert,
+  Sliders,
   Trash2,
+  VolumeX,
+  Webhook,
 } from 'lucide-react';
 import type { PortfolioRiskAnalysis, StopMode, VectorType } from '@meridian/core';
 import {
@@ -91,6 +98,28 @@ function PortfolioContent() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editShares, setEditShares] = useState('');
   const [editAvgCost, setEditAvgCost] = useState('');
+
+  // Premium Alert Preferences: Quiet Hours, Triggers, Per-Ticker Mute, Webhook & Email Dispatch
+  const [alertSettingsOpen, setAlertSettingsOpen] = useState(false);
+  const [quietStart, setQuietStart] = useState('');
+  const [quietEnd, setQuietEnd] = useState('');
+  const [minUpgradePct, setMinUpgradePct] = useState('1.5');
+  const [enabledTriggers, setEnabledTriggers] = useState<string[]>([
+    'STATUS_CHANGE_SELL',
+    'CLOSE_SHORT',
+    'STOP_BREACH',
+    'STOP_UPGRADE',
+    'RISK_GUARDRAIL',
+    'INSTITUTIONAL_FLOW_ALERT',
+  ]);
+  const [mutedTickersInput, setMutedTickersInput] = useState('');
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [webhookEnabled, setWebhookEnabled] = useState(false);
+  const [emailAddress, setEmailAddress] = useState('');
+  const [emailEnabled, setEmailEnabled] = useState(false);
+  const [savingPrefs, setSavingPrefs] = useState(false);
+  const [testingDispatch, setTestingDispatch] = useState(false);
+  const [mobileSectorOpen, setMobileSectorOpen] = useState(false);
 
   const entitlementSeqRef = useRef(0);
 
@@ -279,6 +308,91 @@ function PortfolioContent() {
     flashFeedback(locale === 'he' ? 'התראות Web Push הופעלו למכשיר זה' : 'Web Push registered for this device');
   };
 
+  // Hydrate Quiet Hours / Triggers / Mute / Webhook / Email inputs whenever entitlement loads
+  useEffect(() => {
+    if (!entitlement) return;
+    setQuietStart(entitlement.quietHoursStart ?? '');
+    setQuietEnd(entitlement.quietHoursEnd ?? '');
+    setMinUpgradePct(String(entitlement.minStopUpgradePct ?? 1.5));
+    if (Array.isArray(entitlement.enabledTriggers)) {
+      setEnabledTriggers(entitlement.enabledTriggers);
+    }
+    setMutedTickersInput((entitlement.mutedTickers ?? []).join(', '));
+    setWebhookUrl(entitlement.webhookUrl ?? '');
+    setWebhookEnabled(Boolean(entitlement.webhookAlertsEnabled));
+    setEmailAddress(entitlement.emailAlertsAddress ?? user?.email ?? '');
+    setEmailEnabled(Boolean(entitlement.emailAlertsEnabled));
+  }, [entitlement, user?.email]);
+
+  const toggleTriggerOption = (key: string) => {
+    setEnabledTriggers((prev) =>
+      prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]
+    );
+  };
+
+  const handleSaveAlertPreferences = async () => {
+    setSavingPrefs(true);
+    entitlementSeqRef.current += 1;
+    try {
+      const mutedList = mutedTickersInput
+        .split(/[,\s]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter((s) => /^[A-Z0-9.-]{1,10}$/.test(s));
+      const res = await api.updateNotificationPreferences({
+        quietHoursStart: quietStart.trim() || null,
+        quietHoursEnd: quietEnd.trim() || null,
+        minStopUpgradePct: Math.max(0.5, Number(minUpgradePct) || 1.5),
+        enabledTriggers,
+        mutedTickers: Array.from(new Set(mutedList)),
+        webhookUrl: webhookUrl.trim() || null,
+        webhookAlertsEnabled: webhookEnabled,
+        emailAlertsAddress: emailAddress.trim() || null,
+        emailAlertsEnabled: emailEnabled,
+      });
+      setEntitlement(res.entitlement);
+      flashFeedback(
+        locale === 'he'
+          ? 'העדפות התראות, שעות שקט ו-Webhook נשמרו'
+          : 'Alert preferences, quiet hours & channels saved'
+      );
+    } finally {
+      setSavingPrefs(false);
+    }
+  };
+
+  const handleTestAlertDispatch = async () => {
+    setTestingDispatch(true);
+    try {
+      const res = await api.sendTestAlertDispatch();
+      flashFeedback(
+        locale === 'he'
+          ? `בדיקת שיגור הושלמה · In-App: ${res.channels.inApp} · Webhook: ${res.channels.webhook}`
+          : `Test dispatch sent · In-App: ${res.channels.inApp} · Webhook: ${res.channels.webhook} · Email: ${res.channels.email}`
+      );
+    } finally {
+      setTestingDispatch(false);
+    }
+  };
+
+  const handleToggleMuteTicker = async (symbol: string) => {
+    const clean = symbol.toUpperCase();
+    const cur = entitlement?.mutedTickers ?? [];
+    const exists = cur.includes(clean);
+    const next = exists ? cur.filter((s) => s !== clean) : [...cur, clean];
+    entitlementSeqRef.current += 1;
+    const res = await api.updateNotificationPreferences({ mutedTickers: next });
+    setEntitlement(res.entitlement);
+    flashFeedback(
+      exists
+        ? locale === 'he'
+          ? `התראות הופעלו מחדש עבור ${clean}`
+          : `Unmuted alerts for ${clean}`
+        : locale === 'he'
+          ? `התראות הושתקו עבור ${clean}`
+          : `Muted alerts for ${clean}`
+    );
+  };
+
   const plTone = summary.totalUnrealizedPl >= 0 ? 'text-up' : 'text-down';
   const targetTone = summary.projectedUpsideDollar >= 0 ? 'text-up' : 'text-down';
   const isPremium = entitlement?.subscriptionTier === 'PREMIUM';
@@ -379,6 +493,15 @@ function PortfolioContent() {
                 >
                   <Bell size={12} /> {pushArmed ? t('premiumPushActive') : t('premiumEnablePush')}
                 </button>
+                <button
+                  type="button"
+                  id="btn-toggle-alert-settings"
+                  className={`btn btn-sm ${alertSettingsOpen ? 'btn-active' : ''}`}
+                  onClick={() => setAlertSettingsOpen((v) => !v)}
+                >
+                  <Sliders size={12} />{' '}
+                  {locale === 'he' ? 'הגדרות התראות ו-Webhook' : 'Alert Settings'}
+                </button>
               </>
             )}
             <button
@@ -392,6 +515,182 @@ function PortfolioContent() {
             </button>
           </div>
         </div>
+
+        {/* Collapsible Quiet Hours, Triggers, Per-Ticker Mute & Webhook/Email Settings (Spec Section 9.4 & 7) */}
+        {isPremium && alertSettingsOpen && (
+          <div
+            id="portfolio-alert-settings-panel"
+            style={{
+              borderTop: '1px solid var(--border-subtle)',
+              padding: '12px 14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              background: 'rgba(11, 17, 26, 0.45)',
+            }}
+          >
+            <div className="portfolio-alert-settings-grid">
+              <div className="field">
+                <label htmlFor="pref-quiet-start">
+                  {locale === 'he' ? 'שעות שקט — התחלה (HH:MM)' : 'Quiet Hours Start (HH:MM)'}
+                </label>
+                <input
+                  id="pref-quiet-start"
+                  type="time"
+                  value={quietStart}
+                  onChange={(e) => setQuietStart(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="pref-quiet-end">
+                  {locale === 'he' ? 'שעות שקט — סיום (HH:MM)' : 'Quiet Hours End (HH:MM)'}
+                </label>
+                <input
+                  id="pref-quiet-end"
+                  type="time"
+                  value={quietEnd}
+                  onChange={(e) => setQuietEnd(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="pref-min-upgrade-pct">
+                  {locale === 'he' ? 'סף מינימום לקידום סטופ (%)' : 'Min Stop-Upgrade Delta (%)'}
+                </label>
+                <input
+                  id="pref-min-upgrade-pct"
+                  type="number"
+                  step="0.25"
+                  min="0.5"
+                  max="10"
+                  value={minUpgradePct}
+                  onChange={(e) => setMinUpgradePct(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="pref-muted-tickers">
+                  {locale === 'he' ? 'מניות מושתקות (מופרד בפסיק)' : 'Muted Tickers (comma-separated)'}
+                </label>
+                <input
+                  id="pref-muted-tickers"
+                  type="text"
+                  value={mutedTickersInput}
+                  onChange={(e) => setMutedTickersInput(e.target.value)}
+                  placeholder="TSLA, COIN..."
+                />
+              </div>
+            </div>
+
+            {/* Trigger Types */}
+            <div>
+              <div className="kpi-label" style={{ marginBottom: 6 }}>
+                {locale === 'he' ? 'טריגרים פעילים להתראות Push' : 'Enabled Push Alert Triggers'}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {(
+                  [
+                    ['STOP_UPGRADE', locale === 'he' ? 'קידום סטופ-לוס' : 'Stop-Loss Upgrade'],
+                    ['STOP_BREACH', locale === 'he' ? 'חציית סטופ (קריטי)' : 'Stop Breach (Critical)'],
+                    ['STATUS_CHANGE_SELL', locale === 'he' ? 'מעבר למכירה (לונג)' : 'Long → Sell'],
+                    ['CLOSE_SHORT', locale === 'he' ? 'סגירת שורט' : 'Close Short'],
+                    ['RISK_GUARDRAIL', locale === 'he' ? 'בלמי ריסון' : 'Risk Guardrail'],
+                    ['INSTITUTIONAL_FLOW_ALERT', locale === 'he' ? 'זרימה מוסדית נגדית' : 'Adverse Inst. Flow'],
+                  ] as const
+                ).map(([tKey, tLbl]) => (
+                  <button
+                    key={tKey}
+                    type="button"
+                    id={`pref-trigger-${tKey.toLowerCase()}`}
+                    className={`filter-chip ${enabledTriggers.includes(tKey) ? 'selected' : ''}`}
+                    onClick={() => toggleTriggerOption(tKey)}
+                  >
+                    {tLbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* External Webhook & Email Backup Channels */}
+            <div className="portfolio-alert-settings-grid">
+              <div className="field">
+                <label
+                  htmlFor="pref-webhook-url"
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Webhook size={12} /> {locale === 'he' ? 'כתובת Webhook (גיבוי)' : 'Webhook URL (Backup)'}
+                  </span>
+                  <input
+                    id="pref-webhook-enabled"
+                    type="checkbox"
+                    checked={webhookEnabled}
+                    onChange={(e) => setWebhookEnabled(e.target.checked)}
+                    aria-label="Enable Webhook alerts"
+                  />
+                </label>
+                <input
+                  id="pref-webhook-url"
+                  type="url"
+                  value={webhookUrl}
+                  onChange={(e) => setWebhookUrl(e.target.value)}
+                  placeholder="https://hooks.slack.com/services/..."
+                />
+              </div>
+
+              <div className="field">
+                <label
+                  htmlFor="pref-email-address"
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Mail size={12} /> {locale === 'he' ? 'דוא״ל לגיבוי התראות' : 'Backup Email Alerts'}
+                  </span>
+                  <input
+                    id="pref-email-enabled"
+                    type="checkbox"
+                    checked={emailEnabled}
+                    onChange={(e) => setEmailEnabled(e.target.checked)}
+                    aria-label="Enable Email alerts"
+                  />
+                </label>
+                <input
+                  id="pref-email-address"
+                  type="email"
+                  value={emailAddress}
+                  onChange={(e) => setEmailAddress(e.target.value)}
+                  placeholder="investor@domain.com"
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                id="btn-save-alert-prefs"
+                className="btn btn-sm btn-primary"
+                disabled={savingPrefs}
+                onClick={() => void handleSaveAlertPreferences()}
+              >
+                <Check size={12} />{' '}
+                {locale === 'he' ? 'שמור העדפות התראות' : 'Save Alert Preferences'}
+              </button>
+              <button
+                type="button"
+                id="btn-test-alert-dispatch"
+                className="btn btn-sm"
+                disabled={testingDispatch}
+                onClick={() => void handleTestAlertDispatch()}
+              >
+                <Send size={12} />{' '}
+                {locale === 'he' ? 'שלח התראת בדיקה' : 'Send Test Dispatch'}
+              </button>
+              <span className="text-muted" style={{ fontSize: 11 }}>
+                {locale === 'he'
+                  ? 'חציית סטופ-לוס קריטית עוקפת שעות שקט.'
+                  : 'Critical Stop-Loss breaches always bypass Quiet Hours.'}
+              </span>
+            </div>
+          </div>
+        )}
       </section>
 
       {!user && (
@@ -516,7 +815,7 @@ function PortfolioContent() {
                     <Activity size={13} className="text-info" />
                     {t('portfolioSectorRiskTitle')}
                   </span>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                     {portfolioRisk.concentrationWarnings.length > 0 && (
                       <span id="portfolio-concentration-alert" className="pill pill-down" style={{ gap: 4 }}>
                         <AlertTriangle size={11} /> {t('portfolioConcentrationWarn')}
@@ -527,42 +826,62 @@ function PortfolioContent() {
                         <ShieldAlert size={11} /> {t('portfolioCorrelationWarn')}
                       </span>
                     )}
+                    <button
+                      type="button"
+                      id="btn-mobile-sector-accordion"
+                      className="btn btn-sm show-mobile-only"
+                      style={{ height: 28, padding: '0 8px', fontSize: 11 }}
+                      onClick={() => setMobileSectorOpen((v) => !v)}
+                      aria-expanded={mobileSectorOpen}
+                    >
+                      {mobileSectorOpen ? (
+                        <>
+                          <ChevronUp size={13} /> {locale === 'he' ? 'הסתר' : 'Hide'}
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown size={13} /> {locale === 'he' ? 'פירוט סקטורים' : 'Details'}
+                        </>
+                      )}
+                    </button>
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {portfolioRisk.sectors.map((sec) => (
-                    <div
-                      key={sec.sector}
-                      style={{
-                        padding: '6px 10px',
-                        borderRadius: 'var(--radius-sm)',
-                        background: 'var(--bg-surface)',
-                        border: `1px solid ${sec.exceedsCap ? 'rgba(239, 68, 68, 0.45)' : 'var(--border-subtle)'}`,
-                        fontSize: 11.5,
-                      }}
-                    >
-                      <span style={{ fontWeight: 600 }}>{sec.sector}</span>{' '}
-                      <span className={`mono ${sec.exceedsCap ? 'text-down' : 'text-info'}`}>
-                        {sec.grossWeightPct.toFixed(1)}%
-                      </span>{' '}
-                      <span className="text-muted mono">({sec.symbols.join(', ')})</span>
-                    </div>
-                  ))}
-                </div>
-
-                {portfolioRisk.topCorrelations.length > 0 && (
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
-                    {portfolioRisk.topCorrelations.slice(0, 4).map((pair) => (
-                      <span
-                        key={`${pair.symbolA}-${pair.symbolB}`}
-                        className={`pill mono ${pair.isHighRisk ? 'pill-down' : 'pill-info'}`}
+                <div className={`sector-accordion-body ${mobileSectorOpen ? 'is-open' : ''}`}>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {portfolioRisk.sectors.map((sec) => (
+                      <div
+                        key={sec.sector}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--bg-surface)',
+                          border: `1px solid ${sec.exceedsCap ? 'rgba(239, 68, 68, 0.45)' : 'var(--border-subtle)'}`,
+                          fontSize: 11.5,
+                        }}
                       >
-                        {pair.symbolA} ↔ {pair.symbolB}: r={pair.correlation60d.toFixed(2)}
-                      </span>
+                        <span style={{ fontWeight: 600 }}>{sec.sector}</span>{' '}
+                        <span className={`mono ${sec.exceedsCap ? 'text-down' : 'text-info'}`}>
+                          {sec.grossWeightPct.toFixed(1)}%
+                        </span>{' '}
+                        <span className="text-muted mono">({sec.symbols.join(', ')})</span>
+                      </div>
                     ))}
                   </div>
-                )}
+
+                  {portfolioRisk.topCorrelations.length > 0 && (
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                      {portfolioRisk.topCorrelations.slice(0, 4).map((pair) => (
+                        <span
+                          key={`${pair.symbolA}-${pair.symbolB}`}
+                          className={`pill mono ${pair.isHighRisk ? 'pill-down' : 'pill-info'}`}
+                        >
+                          {pair.symbolA} ↔ {pair.symbolB}: r={pair.correlation60d.toFixed(2)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -694,9 +1013,9 @@ function PortfolioContent() {
         </div>
       </section>
 
-      {/* Holdings Table with Active Stop vs Recommended Trailing Stop & One-Tap Upgrade */}
+      {/* Holdings Table (Desktop >=768px) + Dedicated Action-Focused Position Cards (Mobile <768px) */}
       <section className="panel" aria-label={t('portfolioTitle')}>
-        <div className="table-wrap">
+        <div className="table-wrap hide-mobile">
           <table className="data-table">
             <thead>
               <tr>
@@ -734,6 +1053,7 @@ function PortfolioContent() {
                   const rowPlTone = pos.unrealizedPl >= 0 ? 'text-up' : 'text-down';
                   const rowTargetTone = pos.projectedUpsideFromSpot >= 0 ? 'text-up' : 'text-down';
                   const stop = pos.stopCalc;
+                  const isMuted = (entitlement?.mutedTickers ?? []).includes(pos.symbol.toUpperCase());
                   return (
                     <tr
                       key={pos.id}
@@ -756,6 +1076,11 @@ function PortfolioContent() {
                           >
                             {pos.vectorType || 'LONG'}
                           </span>
+                          {isMuted && (
+                            <span className="pill pill-fair" style={{ fontSize: 9, padding: '1px 4px' }} title="Alerts muted">
+                              <VolumeX size={9} />
+                            </span>
+                          )}
                         </div>
                         <div className="text-muted" style={{ fontSize: 11 }}>
                           {pos.name}
@@ -837,6 +1162,7 @@ function PortfolioContent() {
                               <button
                                 type="button"
                                 className="btn btn-sm btn-primary"
+                                data-upgrade-stop-symbol={pos.symbol}
                                 style={{ height: 24, fontSize: 10.5, padding: '0 7px' }}
                                 disabled={upgradingId === pos.id}
                                 onClick={() => void handleApplyRecommendedStop(pos)}
@@ -903,6 +1229,17 @@ function PortfolioContent() {
 
                       <td className="td-num" onClick={(e) => e.stopPropagation()}>
                         <div style={{ display: 'inline-flex', gap: 4 }}>
+                          {isPremium && (
+                            <button
+                              type="button"
+                              className={`btn btn-sm btn-ghost ${isMuted ? 'text-fair' : 'text-secondary'}`}
+                              onClick={() => void handleToggleMuteTicker(pos.symbol)}
+                              title={isMuted ? `Unmute ${pos.symbol}` : `Mute ${pos.symbol}`}
+                              aria-label={isMuted ? `Unmute ${pos.symbol}` : `Mute ${pos.symbol}`}
+                            >
+                              <VolumeX size={13} />
+                            </button>
+                          )}
                           {isEditing ? (
                             <button
                               type="button"
@@ -937,6 +1274,198 @@ function PortfolioContent() {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* MOBILE ACTION-FOCUSED POSITION CARDS (< 768px — Spec Section 11.2 Item 4) */}
+        <div className="show-mobile-only portfolio-mobile-cards" id="portfolio-mobile-cards">
+          {loading ? (
+            <div style={{ padding: 20, textAlign: 'center' }} className="text-muted">
+              Loading...
+            </div>
+          ) : positions.length === 0 ? (
+            <div style={{ padding: 20, textAlign: 'center' }} className="text-muted">
+              {t('emptyPortfolio')}
+            </div>
+          ) : (
+            positions.map((pos) => {
+              const isEditing = editingId === pos.id;
+              const isFocused = focusPositionId === pos.id;
+              const rowPlTone = pos.unrealizedPl >= 0 ? 'text-up' : 'text-down';
+              const stop = pos.stopCalc;
+              const isMuted = (entitlement?.mutedTickers ?? []).includes(pos.symbol.toUpperCase());
+              return (
+                <div
+                  key={`${pos.id}-mob`}
+                  className={`portfolio-mobile-card ${isFocused ? 'is-focused' : ''}`}
+                  data-portfolio-card={pos.symbol}
+                >
+                  {/* Card Top Row: Ticker + Vector + Radar + P/L */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <a
+                          href={`/?symbol=${encodeURIComponent(pos.symbol)}`}
+                          className="mono"
+                          style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-primary)' }}
+                        >
+                          {pos.symbol}
+                        </a>
+                        <span className={`pill ${pos.vectorType === 'SHORT' ? 'pill-down' : 'pill-info'}`}>
+                          {pos.vectorType || 'LONG'}
+                        </span>
+                        {pos.radarRecommendation && (
+                          <span
+                            className={`pill mono ${
+                              pos.radarRecommendation === 'BUY'
+                                ? 'pill-up'
+                                : pos.radarRecommendation === 'SELL'
+                                  ? 'pill-down'
+                                  : 'pill-fair'
+                            }`}
+                          >
+                            {pos.radarRecommendation} {Math.round(pos.radarScore ?? 0)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                        {pos.name} · {pos.weightPct.toFixed(1)}%
+                      </div>
+                    </div>
+                    <div style={{ textAlign: 'end' }} className={`mono ${rowPlTone}`}>
+                      <div style={{ fontSize: 14.5, fontWeight: 700 }}>
+                        {formatSignedDollar(pos.unrealizedPl)}
+                      </div>
+                      <div style={{ fontSize: 11 }}>{formatSignedPct(pos.unrealizedPlPct, 2)}</div>
+                    </div>
+                  </div>
+
+                  {/* Entry / Live / Shares / Value Grid */}
+                  {isEditing ? (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 10 }}>
+                      <label className="field">
+                        <span>{t('colShares')}</span>
+                        <input
+                          type="number"
+                          step="any"
+                          value={editShares}
+                          onChange={(e) => setEditShares(e.target.value)}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>{t('colAvgCost')}</span>
+                        <input
+                          type="number"
+                          step="any"
+                          value={editAvgCost}
+                          onChange={(e) => setEditAvgCost(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="portfolio-mob-metrics mono">
+                      <div>
+                        <span className="text-muted">{t('colShares')}:</span>{' '}
+                        <strong>{pos.shares}</strong>
+                      </div>
+                      <div>
+                        <span className="text-muted">{t('colAvgCost')}:</span>{' '}
+                        <strong>{formatPrice(pos.avgCost)}</strong>
+                      </div>
+                      <div>
+                        <span className="text-muted">{t('colLiveSpot')}:</span>{' '}
+                        <strong>{formatPrice(pos.livePrice)}</strong>
+                      </div>
+                      <div>
+                        <span className="text-muted">{t('colMarketValue')}:</span>{' '}
+                        <strong>{formatCurrency(pos.marketValue)}</strong>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Highlighted Dynamic Trailing Stop-Loss Action Strip */}
+                  {stop && (
+                    <div
+                      className={`portfolio-mob-stop-banner ${
+                        stop.stopBreached
+                          ? 'is-breach'
+                          : stop.shouldUpgradeStop
+                            ? 'is-upgrade'
+                            : ''
+                      }`}
+                    >
+                      <div className="mono" style={{ fontSize: 11.5 }}>
+                        <span className="text-muted">Stop:</span>{' '}
+                        <strong>{formatPrice(stop.activeStopLoss)}</strong>{' '}
+                        <span className="text-muted">
+                          → Rec {formatPrice(stop.recommendedStopLoss)} (Lock{' '}
+                          {formatSignedPct(stop.lockedProfitPct, 1)})
+                        </span>
+                      </div>
+                      {stop.shouldUpgradeStop && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          data-mobile-upgrade-stop={pos.symbol}
+                          style={{ minHeight: 36, width: '100%', justifyContent: 'center', marginTop: 6 }}
+                          disabled={upgradingId === pos.id}
+                          onClick={() => void handleApplyRecommendedStop(pos)}
+                        >
+                          <Check size={13} /> {t('portfolioUpgradeStopTo')}{' '}
+                          {formatPrice(stop.recommendedStopLoss)} (
+                          {formatSignedPct(stop.lockedProfitPct, 1)})
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Touch Action Footer */}
+                  <div style={{ display: 'flex', gap: 8, marginTop: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                    {isPremium && (
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${isMuted ? 'btn-active' : ''}`}
+                        style={{ minHeight: 36 }}
+                        onClick={() => void handleToggleMuteTicker(pos.symbol)}
+                        aria-label={isMuted ? `Unmute ${pos.symbol}` : `Mute ${pos.symbol}`}
+                      >
+                        <VolumeX size={13} /> {isMuted ? (locale === 'he' ? 'מושתק' : 'Muted') : (locale === 'he' ? 'השתק' : 'Mute')}
+                      </button>
+                    )}
+                    {isEditing ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        data-mobile-save-edit={pos.symbol}
+                        style={{ minHeight: 36 }}
+                        onClick={() => void handleSaveEdit(pos.id)}
+                      >
+                        <Check size={13} /> {t('saveChanges')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ minHeight: 36 }}
+                        onClick={() => startEdit(pos)}
+                        title={t('editPosition')}
+                      >
+                        <Edit3 size={13} /> {t('editPosition')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm text-down"
+                      style={{ minHeight: 36 }}
+                      onClick={() => void handleDelete(pos.id)}
+                      aria-label={`Delete ${pos.symbol}`}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
       </section>
     </div>

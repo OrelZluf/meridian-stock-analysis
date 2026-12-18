@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   Bookmark,
   Check,
   Database,
@@ -18,8 +19,10 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  BacktestWeightProfileRow,
   DailyScanResult,
   MarketBreadthSnapshot,
+  ScannerBacktestReport,
   ScannerHorizon,
   ScannerUserConfig,
   StopMode,
@@ -39,8 +42,9 @@ import {
   RadarExplainabilityDrawer,
   type DrawerTab,
 } from '@/components/RadarExplainabilityDrawer';
+import { RadarBacktestPanel } from '@/components/RadarBacktestPanel';
 
-type RadarTab = 'LONG' | 'SHORT' | 'WATCHLIST';
+type RadarTab = 'LONG' | 'SHORT' | 'WATCHLIST' | 'BACKTEST';
 
 const WEIGHT_PRESETS: Array<{
   id: string;
@@ -76,7 +80,9 @@ function RadarContent() {
 
   const initialVecRaw = (searchParams.get('vector') || 'LONG').toUpperCase();
   const initialVec: RadarTab =
-    initialVecRaw === 'SHORT' || initialVecRaw === 'WATCHLIST' ? initialVecRaw : 'LONG';
+    initialVecRaw === 'SHORT' || initialVecRaw === 'WATCHLIST' || initialVecRaw === 'BACKTEST'
+      ? initialVecRaw
+      : 'LONG';
   const initialHorizonRaw = (searchParams.get('timeframe') || 'daily').toLowerCase();
   const initialHorizon: ScannerHorizon =
     initialHorizonRaw === 'weekly' || initialHorizonRaw === 'monthly' ? initialHorizonRaw : 'daily';
@@ -113,6 +119,11 @@ function RadarContent() {
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<DailyScanResult | null>(null);
   const [drawerInitialTab, setDrawerInitialTab] = useState<DrawerTab>(deepTab);
+
+  // Backtesting (30/60/90d) state
+  const [backtestReport, setBacktestReport] = useState<ScannerBacktestReport | null>(null);
+  const [backtestLoading, setBacktestLoading] = useState(false);
+  const [appliedProfileId, setAppliedProfileId] = useState<string | null>(null);
 
   // Portfolio urgent actions strip (Tier 1 Macro Command)
   const [urgentPositions, setUrgentPositions] = useState<ClientPortfolioPosition[]>([]);
@@ -204,10 +215,35 @@ function RadarContent() {
     }
   };
 
+  const loadBacktest = useCallback(
+    async (cfgOverride?: Partial<ScannerUserConfig>) => {
+      setBacktestLoading(true);
+      try {
+        const res = await api.runScannerBacktest({
+          config: cfgOverride ?? config ?? undefined,
+          universe: universeType,
+          horizons: [30, 60, 90],
+        });
+        setBacktestReport(res.report);
+      } catch (err) {
+        console.error('[Meridian Radar] Backtest failed:', err);
+      } finally {
+        setBacktestLoading(false);
+      }
+    },
+    [config, universeType]
+  );
+
   useEffect(() => {
     void loadScan(false, horizon, universeType);
     void loadPortfolioUrgent();
   }, [loadScan, loadPortfolioUrgent, horizon, universeType]);
+
+  useEffect(() => {
+    if (vectorTab === 'BACKTEST' && !backtestReport && !backtestLoading) {
+      void loadBacktest();
+    }
+  }, [vectorTab, backtestReport, backtestLoading, loadBacktest]);
 
   // Live What-If simulation whenever user adjusts weights/gates/confirmation settings
   const runWhatIf = useCallback(
@@ -818,6 +854,18 @@ function RadarContent() {
               >
                 <Bookmark size={15} /> {t('radarVectorWatchlist')} ({watchlistResults.length})
               </button>
+              <button
+                type="button"
+                role="tab"
+                id="radar-tab-backtest"
+                aria-selected={vectorTab === 'BACKTEST'}
+                className={`btn ${vectorTab === 'BACKTEST' ? 'btn-active' : ''}`}
+                style={{ minHeight: 40 }}
+                onClick={() => setVectorTab('BACKTEST')}
+              >
+                <BarChart3 size={15} className="text-info" />{' '}
+                {locale === 'he' ? 'בק-טסט 30/60/90 יום' : 'Backtest (30/60/90d)'}
+              </button>
             </div>
 
             {/* Mobile Filters & Weights Bottom Sheet Trigger */}
@@ -870,75 +918,94 @@ function RadarContent() {
 
       {/* TIER 2: DESKTOP SPLIT (RESULTS + LIVE WHAT-IF CALIBRATION PANEL) */}
       <div className="radar-main-grid">
-        {/* Left/Main Column: Quick Filter Chips + Table (Desktop) / Compact Cards (Mobile) */}
+        {/* Left/Main Column: Backtest Lab OR Quick Filter Chips + Table (Desktop) / Compact Cards (Mobile) */}
         <section className="panel" style={{ minWidth: 0 }}>
-          <div className="panel-header" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-              <input
-                id="radar-search-input"
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={locale === 'he' ? 'סנן סימול / חברה...' : 'Filter ticker / company...'}
-                className="radar-input"
-                style={{ width: 155 }}
-              />
-              {(['ALL', 'BUY', 'HOLD', 'SELL'] as const).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  id={`radar-filter-rec-${r.toLowerCase()}`}
-                  className={`filter-chip ${recFilter === r ? 'selected' : ''}`}
-                  onClick={() => setRecFilter(r)}
-                >
-                  {r}
-                </button>
-              ))}
-              {vectorTab !== 'WATCHLIST' && (
-                <button
-                  type="button"
-                  id="radar-filter-gates-only"
-                  className={`filter-chip ${onlyPassedGates ? 'selected' : ''}`}
-                  onClick={() => setOnlyPassedGates((v) => !v)}
-                >
-                  <ShieldCheck size={12} /> Gates Passed Only
-                </button>
-              )}
-              <select
-                aria-label="Sector filter"
-                value={sectorFilter}
-                onChange={(e) => setSectorFilter(e.target.value)}
-                className="radar-select"
-              >
-                <option value="">All Sectors</option>
-                {sectors.map((sec) => (
-                  <option key={sec} value={sec}>
-                    {sec}
-                  </option>
-                ))}
-              </select>
-              <select
-                id="radar-sort-select"
-                aria-label="Sort results"
-                value={sortBy}
-                onChange={(e) =>
-                  setSortBy(e.target.value as 'score' | 'gap' | 'rsi' | 'atr' | 'mcap')
-                }
-                className="radar-select"
-              >
-                <option value="score">Sort: Score</option>
-                <option value="gap">Sort: Target Gap %</option>
-                <option value="rsi">Sort: RSI (Low→High)</option>
-                <option value="atr">Sort: ATR% (Low→High)</option>
-                <option value="mcap">Sort: Market Cap</option>
-              </select>
-            </div>
-            <span className="mono text-muted" style={{ fontSize: 11.5 }} id="radar-results-count">
-              Showing {paginatedRows.length} of {displayedRows.length}
-            </span>
-          </div>
+          {vectorTab === 'BACKTEST' ? (
+            <RadarBacktestPanel
+              report={backtestReport}
+              loading={backtestLoading}
+              onRunBacktest={() => void loadBacktest()}
+              appliedProfileId={appliedProfileId}
+              onApplyOptimalWeights={(weights: BacktestWeightProfileRow['weights']) => {
+                if (!config) return;
+                const match = backtestReport?.weightOptimization.find(
+                  (p) =>
+                    p.weights.weightTarget === weights.weightTarget &&
+                    p.weights.weightRsi === weights.weightRsi
+                );
+                setAppliedProfileId(match?.profileId ?? 'optimal');
+                void runWhatIf({ ...config, ...weights });
+              }}
+            />
+          ) : (
+            <>
+              <div className="panel-header" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    id="radar-search-input"
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={locale === 'he' ? 'סנן סימול / חברה...' : 'Filter ticker / company...'}
+                    className="radar-input"
+                    style={{ width: 155 }}
+                  />
+                  {(['ALL', 'BUY', 'HOLD', 'SELL'] as const).map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      id={`radar-filter-rec-${r.toLowerCase()}`}
+                      className={`filter-chip ${recFilter === r ? 'selected' : ''}`}
+                      onClick={() => setRecFilter(r)}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                  {vectorTab !== 'WATCHLIST' && (
+                    <button
+                      type="button"
+                      id="radar-filter-gates-only"
+                      className={`filter-chip ${onlyPassedGates ? 'selected' : ''}`}
+                      onClick={() => setOnlyPassedGates((v) => !v)}
+                    >
+                      <ShieldCheck size={12} /> Gates Passed Only
+                    </button>
+                  )}
+                  <select
+                    aria-label="Sector filter"
+                    value={sectorFilter}
+                    onChange={(e) => setSectorFilter(e.target.value)}
+                    className="radar-select"
+                  >
+                    <option value="">All Sectors</option>
+                    {sectors.map((sec) => (
+                      <option key={sec} value={sec}>
+                        {sec}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    id="radar-sort-select"
+                    aria-label="Sort results"
+                    value={sortBy}
+                    onChange={(e) =>
+                      setSortBy(e.target.value as 'score' | 'gap' | 'rsi' | 'atr' | 'mcap')
+                    }
+                    className="radar-select"
+                  >
+                    <option value="score">Sort: Score</option>
+                    <option value="gap">Sort: Target Gap %</option>
+                    <option value="rsi">Sort: RSI (Low→High)</option>
+                    <option value="atr">Sort: ATR% (Low→High)</option>
+                    <option value="mcap">Sort: Market Cap</option>
+                  </select>
+                </div>
+                <span className="mono text-muted" style={{ fontSize: 11.5 }} id="radar-results-count">
+                  Showing {paginatedRows.length} of {displayedRows.length}
+                </span>
+              </div>
 
-          <div className="panel-body" style={{ padding: 0 }}>
+              <div className="panel-body" style={{ padding: 0 }}>
             {loading && displayedRows.length === 0 ? (
               <div style={{ padding: 28, textAlign: 'center' }} className="text-muted">
                 {t('radarScanning')}
@@ -1155,6 +1222,8 @@ function RadarContent() {
               </>
             )}
           </div>
+          </>
+          )}
         </section>
 
         {/* Right Sidebar (Desktop >= 1024px): Live What-If Calibration Panel */}
