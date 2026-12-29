@@ -96,11 +96,24 @@ export function readPositionsFromCookie(req: Request, userId: string): Portfolio
     const raw = cookies[POSITIONS_COOKIE_NAME];
     if (!raw) return null;
     const parsed = JSON.parse(decodeURIComponent(raw)) as unknown;
-    if (!Array.isArray(parsed)) return null;
+
+    let defaultOwner = userId;
+    let items: unknown[];
+    if (Array.isArray(parsed)) {
+      items = parsed;
+    } else if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { p?: unknown }).p)) {
+      const obj = parsed as { u?: string; p: unknown[] };
+      defaultOwner = obj.u ? String(obj.u) : userId;
+      items = obj.p;
+    } else {
+      return null;
+    }
+
     const now = new Date().toISOString();
-    return parsed
+    return items
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
       .map((item) => {
+        const owner = String(item.userId ?? item.u ?? defaultOwner);
         const vtRaw = item.vt ?? item.vectorType;
         const smRaw = item.sm ?? item.stopMode;
         const asRaw = item.as !== undefined ? item.as : item.activeStopLoss;
@@ -109,12 +122,12 @@ export function readPositionsFromCookie(req: Request, userId: string): Portfolio
         const fpRaw = item.fp !== undefined ? item.fp : item.fixedTrailPct;
 
         const pos: PortfolioPosition = {
-          id: String(item.id || `pos-${Math.random().toString(36).slice(2, 10)}`),
-          userId: String(item.userId || userId),
-          symbol: String(item.symbol || '').trim().toUpperCase(),
-          shares: Number(item.shares || 0),
-          avgCost: Number(item.avgCost || 0),
-          notes: String(item.notes || ''),
+          id: String(item.id ?? item.i ?? `pos-${Math.random().toString(36).slice(2, 10)}`),
+          userId: owner === 'guest' && userId !== 'guest' ? userId : owner,
+          symbol: String(item.symbol ?? item.s ?? '').trim().toUpperCase(),
+          shares: Number(item.shares ?? item.q ?? 0),
+          avgCost: Number(item.avgCost ?? item.c ?? 0),
+          notes: String(item.notes ?? item.n ?? ''),
           createdAt: String(item.createdAt || now),
           updatedAt: String(item.updatedAt || now),
         };
@@ -145,34 +158,58 @@ export function readPositionsFromCookie(req: Request, userId: string): Portfolio
 }
 
 export function buildPositionsCookieHeader(positions: PortfolioPosition[]): string {
-  const compact = positions.slice(0, 30).map((p) => {
+  const owner = positions[0]?.userId || 'guest';
+  const buildEntry = (p: PortfolioPosition, includeNotes: boolean) => {
     const out: Record<string, unknown> = {
-      id: p.id,
-      userId: p.userId,
-      symbol: p.symbol,
-      shares: p.shares,
-      avgCost: p.avgCost,
-      notes: p.notes.slice(0, 80),
+      i: p.id,
+      s: p.symbol,
+      q: p.shares,
+      c: p.avgCost,
     };
-    if (p.vectorType) out.vt = p.vectorType;
-    if (p.stopMode) out.sm = p.stopMode;
+    if (includeNotes && p.notes) out.n = p.notes.slice(0, 48);
+    if (p.vectorType === 'SHORT') out.vt = 'SHORT';
+    if (p.stopMode && p.stopMode !== 'ATR') out.sm = p.stopMode;
     if (p.activeStopLoss === null) {
       out.as = null;
-    } else if (typeof p.activeStopLoss === 'number' && Number.isFinite(p.activeStopLoss) && p.activeStopLoss > 0) {
+    } else if (
+      typeof p.activeStopLoss === 'number' &&
+      Number.isFinite(p.activeStopLoss) &&
+      p.activeStopLoss > 0
+    ) {
       out.as = Number(p.activeStopLoss.toFixed(2));
     }
-    if (typeof p.extremePriceSinceEntry === 'number' && Number.isFinite(p.extremePriceSinceEntry) && p.extremePriceSinceEntry > 0) {
+    if (
+      typeof p.extremePriceSinceEntry === 'number' &&
+      Number.isFinite(p.extremePriceSinceEntry) &&
+      p.extremePriceSinceEntry > 0
+    ) {
       out.ex = Number(p.extremePriceSinceEntry.toFixed(2));
     }
-    if (typeof p.atrMultiplier === 'number' && Number.isFinite(p.atrMultiplier)) {
+    if (typeof p.atrMultiplier === 'number' && Number.isFinite(p.atrMultiplier) && p.atrMultiplier !== 2) {
       out.am = p.atrMultiplier;
     }
-    if (typeof p.fixedTrailPct === 'number' && Number.isFinite(p.fixedTrailPct)) {
+    if (typeof p.fixedTrailPct === 'number' && Number.isFinite(p.fixedTrailPct) && p.fixedTrailPct !== 8) {
       out.fp = p.fixedTrailPct;
     }
     return out;
-  });
-  const encoded = encodeURIComponent(JSON.stringify(compact));
+  };
+
+  // Guarantee cookie stays strictly under browser 4096-byte limit (critical for Mobile Safari/Chrome)
+  let list = positions.slice(0, 30);
+  let encoded = encodeURIComponent(
+    JSON.stringify({ u: owner, p: list.map((p) => buildEntry(p, true)) })
+  );
+  if (encoded.length > 3600) {
+    encoded = encodeURIComponent(
+      JSON.stringify({ u: owner, p: list.map((p) => buildEntry(p, false)) })
+    );
+  }
+  while (encoded.length > 3600 && list.length > 1) {
+    list = list.slice(0, list.length - 1);
+    encoded = encodeURIComponent(
+      JSON.stringify({ u: owner, p: list.map((p) => buildEntry(p, false)) })
+    );
+  }
   const secure = process.env.VERCEL ? '; Secure' : '';
   return `${POSITIONS_COOKIE_NAME}=${encoded}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
 }

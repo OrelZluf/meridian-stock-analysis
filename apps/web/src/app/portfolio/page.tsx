@@ -223,6 +223,11 @@ function PortfolioContent() {
       setCostTouched(false);
       setNotes('');
       flashFeedback(`${t('positionSavedToast')}: ${symbol}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save position';
+      flashFeedback(
+        locale === 'he' ? `שגיאה בשמירת ${symbol}: ${msg}` : `Error saving ${symbol}: ${msg}`
+      );
     } finally {
       setSaving(false);
     }
@@ -246,6 +251,9 @@ function PortfolioContent() {
       await api.updatePosition(id, { shares: numShares, avgCost: numCost });
       await loadPortfolio();
       setEditingId(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update position';
+      flashFeedback(locale === 'he' ? `שגיאה בעדכון: ${msg}` : `Error updating: ${msg}`);
     } finally {
       setSaving(false);
     }
@@ -756,6 +764,32 @@ function PortfolioContent() {
           <a href="/login?next=/portfolio" className="btn btn-sm btn-primary">
             <LogIn size={13} /> {t('continueWithGoogle')}
           </a>
+        </div>
+      )}
+
+      {storage && !storage.persistent && (
+        <div
+          id="portfolio-cloud-db-banner"
+          className="panel"
+          style={{
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+            borderColor: 'rgba(245, 158, 11, 0.45)',
+            background: 'rgba(245, 158, 11, 0.08)',
+          }}
+        >
+          <span style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <AlertTriangle size={14} style={{ color: '#f59e0b', flexShrink: 0 }} />
+            <span>
+              {locale === 'he'
+                ? 'שים לב: מסד נתונים בענן (PostgreSQL) טרם חובר ב-Vercel — הנתונים נשמרים כרגע בדפדפן הנוכחי בלבד ולא מסתנכרנים בין מובייל למחשב.'
+                : 'Cloud DB (PostgreSQL) is not connected in Vercel yet — positions are currently saved only in this device’s browser cookie and cannot sync between Mobile and PC.'}
+            </span>
+          </span>
         </div>
       )}
 

@@ -218,14 +218,29 @@ export async function GET(req: Request) {
   let dbPositions = await repo.listPositions(userId);
   if (cookiePositions && cookiePositions.length > 0) {
     const existingSyms = new Set(dbPositions.map((p) => p.symbol));
+    const store = getScannerStore();
     let migrated = false;
     for (const cp of cookiePositions) {
       if (!existingSyms.has(cp.symbol)) {
-        await repo.createOrMergePosition(userId, {
+        const created = await repo.createOrMergePosition(userId, {
           symbol: cp.symbol,
           shares: cp.shares,
           avgCost: cp.avgCost,
           notes: cp.notes,
+        });
+        await store.upsertPositionProfile({
+          positionId: created.id,
+          userId,
+          symbol: cp.symbol,
+          vectorType: cp.vectorType ?? 'LONG',
+          extremePriceSinceEntry: cp.extremePriceSinceEntry ?? cp.avgCost,
+          activeStopLoss: cp.activeStopLoss ?? null,
+          recommendedStopLoss: null,
+          stopMode: cp.stopMode ?? 'ATR',
+          atrMultiplier: cp.atrMultiplier ?? 2.0,
+          fixedTrailPct: cp.fixedTrailPct ?? 8.0,
+          lockedProfitPct: 0,
+          updatedAt: new Date().toISOString(),
         });
         migrated = true;
       }
