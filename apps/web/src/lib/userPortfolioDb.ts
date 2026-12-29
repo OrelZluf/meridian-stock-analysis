@@ -164,6 +164,19 @@ class PostgresUserPortfolioRepository implements UserPortfolioRepository {
 
         CREATE INDEX IF NOT EXISTS idx_meridian_positions_user ON meridian_positions(user_id);
 
+        DELETE FROM meridian_positions a
+        USING meridian_positions b
+        WHERE a.user_id = b.user_id
+          AND a.symbol = b.symbol
+          AND a.id <> b.id
+          AND (
+            a.updated_at < b.updated_at
+            OR (a.updated_at = b.updated_at AND a.id < b.id)
+          );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_meridian_positions_user_symbol
+          ON meridian_positions(user_id, symbol);
+
         CREATE TABLE IF NOT EXISTS meridian_user_watchlists (
           watchlist_id TEXT PRIMARY KEY,
           user_id TEXT NOT NULL,
@@ -311,6 +324,15 @@ class PostgresUserPortfolioRepository implements UserPortfolioRepository {
     const res = await this.pool.query(
       `INSERT INTO meridian_positions (id, user_id, symbol, shares, avg_cost, notes)
        VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (user_id, symbol) DO UPDATE SET
+         shares = ROUND((meridian_positions.shares + EXCLUDED.shares)::numeric, 4)::double precision,
+         avg_cost = CASE
+           WHEN (meridian_positions.shares + EXCLUDED.shares) > 0 THEN
+             ROUND(((meridian_positions.shares * meridian_positions.avg_cost + EXCLUDED.shares * EXCLUDED.avg_cost) / (meridian_positions.shares + EXCLUDED.shares))::numeric, 4)::double precision
+           ELSE EXCLUDED.avg_cost
+         END,
+         notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE meridian_positions.notes END,
+         updated_at = NOW()
        RETURNING *`,
       [id, userId, symbol, Number(input.shares), Number(input.avgCost), (input.notes ?? '').trim()]
     );

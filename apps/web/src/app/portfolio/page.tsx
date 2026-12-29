@@ -10,11 +10,9 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Copy,
   Crown,
   Database,
   Edit3,
-  ExternalLink,
   LogIn,
   Mail,
   Plus,
@@ -23,7 +21,6 @@ import {
   ShieldAlert,
   Sliders,
   Trash2,
-  Upload,
   VolumeX,
   Webhook,
 } from 'lucide-react';
@@ -123,17 +120,10 @@ function PortfolioContent() {
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [testingDispatch, setTestingDispatch] = useState(false);
   const [mobileSectorOpen, setMobileSectorOpen] = useState(false);
-  const [syncPanelOpen, setSyncPanelOpen] = useState(false);
-  const [importJsonInput, setImportJsonInput] = useState('');
-  const [importingBackup, setImportingBackup] = useState(false);
 
   const entitlementSeqRef = useRef(0);
   const portfolioSeqRef = useRef(0);
   const syncedLocalKeysRef = useRef<Record<string, boolean>>({});
-  const handledHashImportRef = useRef(false);
-
-  const CLOUD_RUN_PORTFOLIO_URL =
-    'https://meridian-stock-analysis-git-905001885284.europe-west1.run.app/portfolio';
 
   type LocalPortfolioBackupItem = {
     symbol: string;
@@ -145,94 +135,31 @@ function PortfolioContent() {
     activeStopLoss?: number;
   };
 
-  type LocalWatchlistBackupItem = {
-    name: string;
-    symbols: string[];
-  };
-
-  type TransferPayload = {
-    v: 1;
-    positions: LocalPortfolioBackupItem[];
-    watchlists: LocalWatchlistBackupItem[];
-  };
-
-  const DEFAULT_WL_IDS = new Set(['wl-ai-core', 'wl-deep-value', 'wl-stretch-watch']);
-
-  const sanitizePortfolioItems = (raw: unknown): LocalPortfolioBackupItem[] => {
-    if (!Array.isArray(raw)) return [];
-    return raw
-      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
-      .map((x) => ({
-        symbol: String(x.symbol || '').trim().toUpperCase(),
-        shares: Number(x.shares || 0),
-        avgCost: Number(x.avgCost || 0),
-        notes: typeof x.notes === 'string' ? x.notes : '',
-        vectorType: (x.vectorType === 'SHORT' ? 'SHORT' : 'LONG') as VectorType,
-        stopMode: (
-          x.stopMode === 'FIXED_PCT' || x.stopMode === 'PROFIT_TIERS' ? x.stopMode : 'ATR'
-        ) as StopMode,
-        activeStopLoss:
-          typeof x.activeStopLoss === 'number' && Number.isFinite(x.activeStopLoss) && x.activeStopLoss > 0
-            ? x.activeStopLoss
-            : undefined,
-      }))
-      .filter((p) => /^[A-Z0-9.-]{1,10}$/.test(p.symbol) && p.shares > 0 && p.avgCost > 0);
-  };
-
-  const encodeTransferPayload = (payload: TransferPayload): string => {
-    const json = JSON.stringify(payload);
-    const bytes = new TextEncoder().encode(json);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
-    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  };
-
-  const decodeTransferPayload = (raw: string): TransferPayload | null => {
-    try {
-      const trimmed = raw.trim();
-      if (!trimmed) return null;
-      let jsonStr = trimmed;
-      if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-        const normalized = trimmed.replace(/-/g, '+').replace(/_/g, '/');
-        const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
-        const binary = atob(normalized + pad);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-        jsonStr = new TextDecoder().decode(bytes);
-      }
-      const parsed = JSON.parse(jsonStr) as unknown;
-      if (Array.isArray(parsed)) {
-        return { v: 1, positions: sanitizePortfolioItems(parsed), watchlists: [] };
-      }
-      if (!parsed || typeof parsed !== 'object') return null;
-      const obj = parsed as Record<string, unknown>;
-      const cleanPositions = sanitizePortfolioItems(obj.positions);
-      const cleanWatchlists: LocalWatchlistBackupItem[] = Array.isArray(obj.watchlists)
-        ? obj.watchlists
-            .filter((w): w is Record<string, unknown> => Boolean(w && typeof w === 'object'))
-            .map((w) => ({
-              name: String(w.name || '').trim(),
-              symbols: Array.isArray(w.symbols)
-                ? w.symbols
-                    .map((s) => String(s || '').trim().toUpperCase())
-                    .filter((s) => /^[A-Z0-9.-]{1,10}$/.test(s))
-                : [],
-            }))
-            .filter((w) => w.name.length > 0 && w.symbols.length > 0)
-        : [];
-      return { v: 1, positions: cleanPositions, watchlists: cleanWatchlists };
-    } catch {
-      return null;
-    }
-  };
-
   const getBackupKey = (uid: string) => `meridian_portfolio_backup_v1:${uid || 'guest'}`;
 
   const readLocalPortfolioBackup = (uid: string): LocalPortfolioBackupItem[] => {
     try {
       const raw = window.localStorage.getItem(getBackupKey(uid));
       if (!raw) return [];
-      return sanitizePortfolioItems(JSON.parse(raw) as unknown);
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        .map((x) => ({
+          symbol: String(x.symbol || '').trim().toUpperCase(),
+          shares: Number(x.shares || 0),
+          avgCost: Number(x.avgCost || 0),
+          notes: typeof x.notes === 'string' ? x.notes : '',
+          vectorType: (x.vectorType === 'SHORT' ? 'SHORT' : 'LONG') as VectorType,
+          stopMode: (
+            x.stopMode === 'FIXED_PCT' || x.stopMode === 'PROFIT_TIERS' ? x.stopMode : 'ATR'
+          ) as StopMode,
+          activeStopLoss:
+            typeof x.activeStopLoss === 'number' && Number.isFinite(x.activeStopLoss) && x.activeStopLoss > 0
+              ? x.activeStopLoss
+              : undefined,
+        }))
+        .filter((p) => /^[A-Z0-9.-]{1,10}$/.test(p.symbol) && p.shares > 0 && p.avgCost > 0);
     } catch {
       return [];
     }
@@ -259,67 +186,6 @@ function PortfolioContent() {
     } catch {
       // Ignore storage access restrictions
     }
-  };
-
-  const collectDeviceTransferPayload = (): TransferPayload => {
-    const bySymbol = new Map<string, LocalPortfolioBackupItem>();
-    for (const p of positions) {
-      bySymbol.set(p.symbol.toUpperCase(), {
-        symbol: p.symbol.toUpperCase(),
-        shares: p.shares,
-        avgCost: p.avgCost,
-        notes: p.notes || '',
-        vectorType: p.vectorType || 'LONG',
-        stopMode: p.stopMode || 'ATR',
-        activeStopLoss:
-          typeof p.stopCalc?.activeStopLoss === 'number' && p.stopCalc.activeStopLoss > 0
-            ? p.stopCalc.activeStopLoss
-            : undefined,
-      });
-    }
-    try {
-      for (let i = 0; i < window.localStorage.length; i += 1) {
-        const key = window.localStorage.key(i);
-        if (key && key.startsWith('meridian_portfolio_backup_v1:')) {
-          const items = sanitizePortfolioItems(
-            JSON.parse(window.localStorage.getItem(key) || '[]') as unknown
-          );
-          for (const item of items) {
-            if (!bySymbol.has(item.symbol)) bySymbol.set(item.symbol, item);
-          }
-        }
-      }
-    } catch {
-      // ignore localStorage read errors
-    }
-
-    const watchlists: LocalWatchlistBackupItem[] = [];
-    try {
-      const rawWl = window.localStorage.getItem('meridian_saved_watchlists_v1');
-      if (rawWl) {
-        const parsed = JSON.parse(rawWl) as Array<{ id?: string; name?: string; symbols?: string[] }>;
-        if (Array.isArray(parsed)) {
-          for (const wl of parsed) {
-            if (wl.id && DEFAULT_WL_IDS.has(wl.id)) continue;
-            const name = String(wl.name || '').trim();
-            const symbols = Array.isArray(wl.symbols)
-              ? wl.symbols.map((s) => String(s).trim().toUpperCase()).filter(Boolean)
-              : [];
-            if (name && symbols.length > 0) {
-              watchlists.push({ name, symbols });
-            }
-          }
-        }
-      }
-    } catch {
-      // ignore watchlist localStorage read errors
-    }
-
-    return {
-      v: 1,
-      positions: Array.from(bySymbol.values()),
-      watchlists,
-    };
   };
 
   const activeUserKey = user?.id ?? 'guest';
@@ -411,178 +277,6 @@ function PortfolioContent() {
       setLoading(false);
     }
   }, [activeUserKey, locale]);
-
-  const applyTransferPayloadToDb = useCallback(
-    async (payload: TransferPayload) => {
-      if (payload.positions.length === 0 && payload.watchlists.length === 0) {
-        setFeedback(
-          locale === 'he'
-            ? 'לא נמצאו אחזקות או רשימות מעקב בגיבוי'
-            : 'No holdings or watchlists found in backup'
-        );
-        setTimeout(() => setFeedback(null), 4000);
-        return;
-      }
-
-      setImportingBackup(true);
-      try {
-        // Save locally first so even if the user signs in right afterward, auto-sync preserves it
-        try {
-          if (payload.positions.length > 0) {
-            window.localStorage.setItem(getBackupKey(activeUserKey), JSON.stringify(payload.positions));
-            if (activeUserKey === 'guest') {
-              window.localStorage.setItem(getBackupKey('guest'), JSON.stringify(payload.positions));
-            }
-          }
-        } catch {
-          // ignore
-        }
-
-        const currentPort = await api.getPortfolio();
-        const existingSymbols = new Set(currentPort.positions.map((p) => p.symbol.toUpperCase()));
-        let importedPositions = 0;
-        let latestPositions = currentPort.positions;
-        let latestSummary = currentPort.summary;
-        let latestRisk = currentPort.portfolioRisk;
-        let latestStorage = currentPort.storage;
-
-        for (const item of payload.positions) {
-          if (existingSymbols.has(item.symbol.toUpperCase())) continue;
-          try {
-            const saved = await api.addPosition({
-              symbol: item.symbol,
-              shares: item.shares,
-              avgCost: item.avgCost,
-              notes: item.notes,
-              vectorType: item.vectorType,
-              stopMode: item.stopMode,
-              activeStopLoss: item.activeStopLoss,
-            });
-            latestPositions = saved.positions;
-            latestSummary = saved.summary;
-            if (saved.portfolioRisk) latestRisk = saved.portfolioRisk;
-            if (saved.storage) latestStorage = saved.storage;
-            existingSymbols.add(item.symbol.toUpperCase());
-            importedPositions += 1;
-          } catch {
-            // Skip invalid entry and continue
-          }
-        }
-
-        let importedWatchlists = 0;
-        if (payload.watchlists.length > 0) {
-          try {
-            const wlRes = await api.getWatchlists();
-            const existingNames = new Set(wlRes.watchlists.map((w) => w.name.trim().toLowerCase()));
-            for (const wl of payload.watchlists) {
-              if (existingNames.has(wl.name.trim().toLowerCase())) continue;
-              await api.createWatchlist({ name: wl.name, category: 'Custom', symbols: wl.symbols });
-              existingNames.add(wl.name.trim().toLowerCase());
-              importedWatchlists += 1;
-            }
-          } catch {
-            // Non-blocking
-          }
-        }
-
-        setPositions(latestPositions);
-        setSummary(latestSummary);
-        if (latestRisk) setPortfolioRisk(latestRisk);
-        if (latestStorage) setStorage(latestStorage);
-        portfolioSeqRef.current += 1;
-        if (latestPositions.length > 0) {
-          writeLocalPortfolioBackup(activeUserKey, latestPositions);
-        }
-
-        const msg =
-          locale === 'he'
-            ? importedPositions > 0 || importedWatchlists > 0
-              ? `יובאו ${importedPositions} אחזקות ו-${importedWatchlists} רשימות מעקב למסד הנתונים`
-              : 'כל האחזקות מהגיבוי כבר קיימות במסד הנתונים'
-            : importedPositions > 0 || importedWatchlists > 0
-              ? `Imported ${importedPositions} holdings & ${importedWatchlists} watchlists to DB`
-              : 'All holdings from backup are already saved in DB';
-        setFeedback(msg);
-        setTimeout(() => setFeedback(null), 5000);
-        setImportJsonInput('');
-        setSyncPanelOpen(false);
-      } finally {
-        setImportingBackup(false);
-      }
-    },
-    [activeUserKey, locale]
-  );
-
-  // Automatic Cross-Domain Transfer receiver: #meridian_import=<base64url>
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const processHashImport = () => {
-      const hash = window.location.hash || '';
-      const prefix = '#meridian_import=';
-      if (!hash.startsWith(prefix)) return;
-      const encoded = hash.slice(prefix.length).trim();
-      if (!encoded) return;
-      const payload = decodeTransferPayload(encoded);
-      try {
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      } catch {
-        // ignore
-      }
-      if (payload) {
-        handledHashImportRef.current = true;
-        void applyTransferPayloadToDb(payload);
-      }
-    };
-    processHashImport();
-    window.addEventListener('hashchange', processHashImport);
-    return () => window.removeEventListener('hashchange', processHashImport);
-  }, [applyTransferPayloadToDb]);
-
-  const handleOpenCloudTransfer = () => {
-    const payload = collectDeviceTransferPayload();
-    if (payload.positions.length === 0 && payload.watchlists.length === 0) {
-      setFeedback(
-        locale === 'he'
-          ? 'אין נתונים מקומיים להעברה במכשיר זה'
-          : 'No local holdings or watchlists found on this device to transfer'
-      );
-      setTimeout(() => setFeedback(null), 4000);
-      return;
-    }
-    const encoded = encodeTransferPayload(payload);
-    window.location.href = `${CLOUD_RUN_PORTFOLIO_URL}#meridian_import=${encoded}`;
-  };
-
-  const handleCopyBackupJson = async () => {
-    const payload = collectDeviceTransferPayload();
-    const text = JSON.stringify(payload, null, 2);
-    try {
-      await navigator.clipboard.writeText(text);
-      setFeedback(
-        locale === 'he'
-          ? `הועתק גיבוי (${payload.positions.length} אחזקות, ${payload.watchlists.length} רשימות)`
-          : `Copied backup (${payload.positions.length} holdings, ${payload.watchlists.length} watchlists)`
-      );
-      setTimeout(() => setFeedback(null), 4000);
-    } catch {
-      setImportJsonInput(text);
-      setSyncPanelOpen(true);
-    }
-  };
-
-  const handleManualImport = async () => {
-    const payload = decodeTransferPayload(importJsonInput);
-    if (!payload) {
-      setFeedback(
-        locale === 'he'
-          ? 'קוד גיבוי לא תקין — הדבק JSON או קוד שהועתק מהמובייל'
-          : 'Invalid backup code — paste the JSON copied from your mobile device'
-      );
-      setTimeout(() => setFeedback(null), 4000);
-      return;
-    }
-    await applyTransferPayloadToDb(payload);
-  };
 
   useEffect(() => {
     void loadPortfolio();
@@ -928,15 +622,6 @@ function PortfolioContent() {
               {t('dbStorageLabel')}: {storageBadgeText}
             </span>
           </span>
-          <button
-            type="button"
-            id="btn-toggle-sync-panel"
-            className={`btn btn-sm ${syncPanelOpen ? 'btn-active' : ''}`}
-            onClick={() => setSyncPanelOpen((v) => !v)}
-          >
-            <Upload size={12} />
-            <span>{locale === 'he' ? 'העברה / גיבוי' : 'Transfer / Backup'}</span>
-          </button>
           {feedback && (
             <span id="portfolio-save-feedback" className="pill pill-info">
               {feedback}
@@ -944,105 +629,6 @@ function PortfolioContent() {
           )}
         </div>
       </div>
-
-      {syncPanelOpen && (
-        <section
-          id="portfolio-sync-panel"
-          className="panel"
-          style={{
-            padding: '14px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
-            background: '#0f1724',
-            borderColor: 'rgba(56, 189, 248, 0.35)',
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-              flexWrap: 'wrap',
-            }}
-          >
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 700 }}>
-                {locale === 'he'
-                  ? 'העברת אחזקות מהמובייל ל-Google Cloud (PostgreSQL)'
-                  : 'Transfer Mobile Local Storage to Google Cloud (PostgreSQL)'}
-              </div>
-              <div className="text-secondary" style={{ fontSize: 11.5 }}>
-                {locale === 'he'
-                  ? 'העבר בלחיצה אחת את כל האחזקות, הסטופ-לוס ורשימות המעקב מדפדפן זה ישירות למסד הנתונים בענן — או העתק/הדבק JSON לגיבוי ידני.'
-                  : 'Send all holdings, Stop-Loss settings & custom watchlists from this browser directly to Google Cloud PostgreSQL in one tap — or copy/paste JSON.'}
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                id="btn-transfer-to-gcp-panel"
-                className="btn btn-sm btn-primary"
-                onClick={handleOpenCloudTransfer}
-              >
-                <ExternalLink size={12} />{' '}
-                {locale === 'he' ? 'העבר ל-Google Cloud ↗' : 'Transfer to Google Cloud ↗'}
-              </button>
-              <button
-                type="button"
-                id="btn-copy-backup-json"
-                className="btn btn-sm"
-                onClick={() => void handleCopyBackupJson()}
-              >
-                <Copy size={12} /> {locale === 'he' ? 'העתק גיבוי JSON' : 'Copy Backup JSON'}
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'stretch' }}>
-            <textarea
-              id="input-import-backup"
-              value={importJsonInput}
-              onChange={(e) => setImportJsonInput(e.target.value)}
-              rows={2}
-              placeholder={
-                locale === 'he'
-                  ? 'הדבק כאן גיבוי JSON שהועתק מהמובייל כדי לייבא ל-PostgreSQL...'
-                  : 'Paste backup JSON copied from your mobile device to import into PostgreSQL...'
-              }
-              style={{
-                flex: '1 1 260px',
-                minWidth: 0,
-                background: '#0b111b',
-                color: 'var(--text-primary)',
-                border: '1px solid var(--border-subtle)',
-                borderRadius: 6,
-                padding: '8px 10px',
-                fontSize: 12,
-                fontFamily: 'var(--font-mono)',
-              }}
-            />
-            <button
-              type="button"
-              id="btn-import-backup-json"
-              className="btn btn-sm btn-primary"
-              disabled={importingBackup || !importJsonInput.trim()}
-              onClick={() => void handleManualImport()}
-              style={{ alignSelf: 'flex-end' }}
-            >
-              <Upload size={12} />{' '}
-              {importingBackup
-                ? locale === 'he'
-                  ? 'מייבא...'
-                  : 'Importing...'
-                : locale === 'he'
-                  ? 'ייבא למסד הנתונים'
-                  : 'Import to DB'}
-            </button>
-          </div>
-        </section>
-      )}
 
       {/* PREMIUM BACKGROUND MONITORING & PUSH BAR (Section 9) */}
       <section className="panel" id="portfolio-premium-bar" aria-label={t('premiumMonitorTitle')}>
@@ -1338,23 +924,14 @@ function PortfolioContent() {
             background: 'rgba(245, 158, 11, 0.08)',
           }}
         >
-          <span style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 7, flex: '1 1 240px' }}>
+          <span style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
             <AlertTriangle size={14} style={{ color: '#f59e0b', flexShrink: 0 }} />
             <span>
               {locale === 'he'
-                ? 'הנתונים נשמרים כרגע בדפדפן המקומי בלבד — לחץ להעברה בלחיצה אחת ל-Google Cloud (PostgreSQL) כדי לסנכרן בין מובייל למחשב.'
-                : 'Positions are currently saved only in this browser — tap below to transfer them in one tap to Google Cloud (PostgreSQL) for Mobile ↔ PC sync.'}
+                ? 'שים לב: מסד נתונים בענן (PostgreSQL) טרם חובר ב-Vercel — הנתונים נשמרים כרגע בדפדפן הנוכחי בלבד ולא מסתנכרנים בין מובייל למחשב.'
+                : 'Cloud DB (PostgreSQL) is not connected in Vercel yet — positions are currently saved only in this device’s browser cookie and cannot sync between Mobile and PC.'}
             </span>
           </span>
-          <button
-            type="button"
-            id="btn-transfer-to-gcp"
-            className="btn btn-sm btn-primary"
-            onClick={handleOpenCloudTransfer}
-          >
-            <ExternalLink size={12} />{' '}
-            {locale === 'he' ? 'העבר ל-Google Cloud ↗' : 'Transfer to Google Cloud ↗'}
-          </button>
         </div>
       )}
 
