@@ -216,6 +216,37 @@ export async function GET(req: Request) {
   }
 
   let dbPositions = await repo.listPositions(userId);
+
+  // If the signed-in account owner has no DB rows yet, claim any orphaned 'guest' rows
+  // (e.g. transferred before signing in) along with their Stop-Loss risk profiles so
+  // holdings stay private to the owner's account and sync across Mobile & PC.
+  if (session && session.role === 'manager' && dbPositions.length === 0) {
+    const guestPositions = await repo.listPositions('guest');
+    if (guestPositions.length > 0) {
+      const store = getScannerStore();
+      for (const gp of guestPositions) {
+        const created = await repo.createOrMergePosition(userId, {
+          symbol: gp.symbol,
+          shares: gp.shares,
+          avgCost: gp.avgCost,
+          notes: gp.notes,
+        });
+        const guestRisk = await store.getPositionProfile(gp.id);
+        if (guestRisk) {
+          await store.upsertPositionProfile({
+            ...guestRisk,
+            positionId: created.id,
+            userId,
+            updatedAt: new Date().toISOString(),
+          });
+          await store.deletePositionProfile(gp.id);
+        }
+        await repo.deletePosition('guest', gp.id);
+      }
+      dbPositions = await repo.listPositions(userId);
+    }
+  }
+
   if (cookiePositions && cookiePositions.length > 0) {
     const existingSyms = new Set(dbPositions.map((p) => p.symbol));
     const store = getScannerStore();
