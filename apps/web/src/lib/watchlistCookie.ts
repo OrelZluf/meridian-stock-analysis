@@ -100,16 +100,44 @@ export function readPositionsFromCookie(req: Request, userId: string): Portfolio
     const now = new Date().toISOString();
     return parsed
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-      .map((item) => ({
-        id: String(item.id || `pos-${Math.random().toString(36).slice(2, 10)}`),
-        userId: String(item.userId || userId),
-        symbol: String(item.symbol || '').trim().toUpperCase(),
-        shares: Number(item.shares || 0),
-        avgCost: Number(item.avgCost || 0),
-        notes: String(item.notes || ''),
-        createdAt: String(item.createdAt || now),
-        updatedAt: String(item.updatedAt || now),
-      }))
+      .map((item) => {
+        const vtRaw = item.vt ?? item.vectorType;
+        const smRaw = item.sm ?? item.stopMode;
+        const asRaw = item.as !== undefined ? item.as : item.activeStopLoss;
+        const exRaw = item.ex !== undefined ? item.ex : item.extremePriceSinceEntry;
+        const amRaw = item.am !== undefined ? item.am : item.atrMultiplier;
+        const fpRaw = item.fp !== undefined ? item.fp : item.fixedTrailPct;
+
+        const pos: PortfolioPosition = {
+          id: String(item.id || `pos-${Math.random().toString(36).slice(2, 10)}`),
+          userId: String(item.userId || userId),
+          symbol: String(item.symbol || '').trim().toUpperCase(),
+          shares: Number(item.shares || 0),
+          avgCost: Number(item.avgCost || 0),
+          notes: String(item.notes || ''),
+          createdAt: String(item.createdAt || now),
+          updatedAt: String(item.updatedAt || now),
+        };
+        if (vtRaw === 'SHORT' || vtRaw === 'LONG') pos.vectorType = vtRaw;
+        if (smRaw === 'ATR' || smRaw === 'FIXED_PCT' || smRaw === 'PROFIT_TIERS') {
+          pos.stopMode = smRaw;
+        }
+        if (asRaw === null) {
+          pos.activeStopLoss = null;
+        } else if (typeof asRaw === 'number' && Number.isFinite(asRaw) && asRaw > 0) {
+          pos.activeStopLoss = Number(asRaw.toFixed(2));
+        }
+        if (typeof exRaw === 'number' && Number.isFinite(exRaw) && exRaw > 0) {
+          pos.extremePriceSinceEntry = Number(exRaw.toFixed(2));
+        }
+        if (typeof amRaw === 'number' && Number.isFinite(amRaw) && amRaw >= 0.5) {
+          pos.atrMultiplier = amRaw;
+        }
+        if (typeof fpRaw === 'number' && Number.isFinite(fpRaw) && fpRaw >= 1) {
+          pos.fixedTrailPct = fpRaw;
+        }
+        return pos;
+      })
       .filter((p) => p.symbol && p.shares > 0 && p.userId === userId);
   } catch {
     return null;
@@ -117,14 +145,33 @@ export function readPositionsFromCookie(req: Request, userId: string): Portfolio
 }
 
 export function buildPositionsCookieHeader(positions: PortfolioPosition[]): string {
-  const compact = positions.slice(0, 30).map((p) => ({
-    id: p.id,
-    userId: p.userId,
-    symbol: p.symbol,
-    shares: p.shares,
-    avgCost: p.avgCost,
-    notes: p.notes.slice(0, 80),
-  }));
+  const compact = positions.slice(0, 30).map((p) => {
+    const out: Record<string, unknown> = {
+      id: p.id,
+      userId: p.userId,
+      symbol: p.symbol,
+      shares: p.shares,
+      avgCost: p.avgCost,
+      notes: p.notes.slice(0, 80),
+    };
+    if (p.vectorType) out.vt = p.vectorType;
+    if (p.stopMode) out.sm = p.stopMode;
+    if (p.activeStopLoss === null) {
+      out.as = null;
+    } else if (typeof p.activeStopLoss === 'number' && Number.isFinite(p.activeStopLoss) && p.activeStopLoss > 0) {
+      out.as = Number(p.activeStopLoss.toFixed(2));
+    }
+    if (typeof p.extremePriceSinceEntry === 'number' && Number.isFinite(p.extremePriceSinceEntry) && p.extremePriceSinceEntry > 0) {
+      out.ex = Number(p.extremePriceSinceEntry.toFixed(2));
+    }
+    if (typeof p.atrMultiplier === 'number' && Number.isFinite(p.atrMultiplier)) {
+      out.am = p.atrMultiplier;
+    }
+    if (typeof p.fixedTrailPct === 'number' && Number.isFinite(p.fixedTrailPct)) {
+      out.fp = p.fixedTrailPct;
+    }
+    return out;
+  });
   const encoded = encodeURIComponent(JSON.stringify(compact));
   const secure = process.env.VERCEL ? '; Secure' : '';
   return `${POSITIONS_COOKIE_NAME}=${encoded}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;

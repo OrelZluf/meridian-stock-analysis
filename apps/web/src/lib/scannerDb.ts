@@ -428,8 +428,10 @@ class ScannerStore {
   async getConfig(userId: string): Promise<ScannerUserConfig> {
     await this.ensureInit();
     const key = userId || 'default';
-    const mem = this.configs.get(key);
-    if (mem) return mem;
+    if (!this.pgPool && !this.sqlite) {
+      const mem = this.configs.get(key);
+      if (mem) return mem;
+    }
 
     let rawJson: string | null = null;
     if (this.pgPool) {
@@ -777,8 +779,10 @@ class ScannerStore {
   // --- Position Risk Profiles ---
   async getPositionProfile(positionId: string): Promise<PositionRiskProfile | null> {
     await this.ensureInit();
-    const mem = this.positionProfiles.get(positionId);
-    if (mem) return mem;
+    if (!this.pgPool && !this.sqlite) {
+      const mem = this.positionProfiles.get(positionId);
+      if (mem) return mem;
+    }
 
     if (this.pgPool) {
       const res = await this.pgPool.query(
@@ -903,8 +907,10 @@ class ScannerStore {
   async getEntitlement(userId: string): Promise<UserEntitlement> {
     await this.ensureInit();
     const key = userId || 'guest';
-    const mem = this.entitlements.get(key);
-    if (mem) return mem;
+    if (!this.pgPool && !this.sqlite) {
+      const mem = this.entitlements.get(key);
+      if (mem) return mem;
+    }
 
     let rawJson: string | null = null;
     if (this.pgPool) {
@@ -1024,9 +1030,22 @@ class ScannerStore {
   // --- Monitor State & Notification Logs ---
   async getMonitorState(positionId: string): Promise<MonitorStateRecord | null> {
     await this.ensureInit();
-    const mem = this.monitorStates.get(positionId);
-    if (mem) return mem;
-    if (this.sqlite) {
+    if (!this.pgPool && !this.sqlite) {
+      const mem = this.monitorStates.get(positionId);
+      if (mem) return mem;
+    }
+    if (this.pgPool) {
+      const res = await this.pgPool.query(
+        'SELECT payload_json FROM portfolio_monitor_state WHERE position_id = $1',
+        [positionId]
+      );
+      const raw = res.rows[0]?.payload_json as string | undefined;
+      if (raw) {
+        const parsed = JSON.parse(raw) as MonitorStateRecord;
+        this.monitorStates.set(positionId, parsed);
+        return parsed;
+      }
+    } else if (this.sqlite) {
       const row = this.sqlite
         .prepare('SELECT payload_json FROM portfolio_monitor_state WHERE position_id = ?')
         .get(positionId) as { payload_json?: string } | undefined;
@@ -1966,7 +1985,13 @@ export async function calculateStopForSymbol(params: {
 }): Promise<{ ticker: string; stop: StopCalculationResult; analystTarget: number | null }> {
   const sym = params.ticker.trim().toUpperCase();
   const engine = getServerEngine();
-  const detail = await engine.getEquityDetailAsync(sym);
+  const cached = engine.getEquityDetailCached(sym);
+  const detail =
+    cached ??
+    (await Promise.race([
+      engine.getEquityDetailAsync(sym).catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+    ]));
   const bars = detail?.candles['1D'] ?? [];
   const atrSeries = computeATRSeries(bars, 14);
   const currentPrice = params.currentPrice ?? detail?.tick.lastPrice ?? params.entryPrice;
@@ -2009,7 +2034,7 @@ export interface EnrichedPositionRisk {
 export async function enrichPortfolioWithRiskAndMonitor(
   userId: string,
   positions: PortfolioPosition[],
-  options?: { runMonitorSweep?: boolean }
+  options?: { runMonitorSweep?: boolean; preferPositionCookieFields?: boolean }
 ): Promise<{
   riskByPositionId: Record<string, EnrichedPositionRisk>;
   portfolioRisk: PortfolioRiskAnalysis;
@@ -2035,6 +2060,7 @@ export async function enrichPortfolioWithRiskAndMonitor(
   }> = [];
   const generatedNotifications: NotificationLogItem[] = [];
   const nowIso = new Date().toISOString();
+  const preferCookie = Boolean(options?.preferPositionCookieFields);
 
   for (const pos of positions) {
     const sym = pos.symbol.toUpperCase();
@@ -2046,10 +2072,18 @@ export async function enrichPortfolioWithRiskAndMonitor(
       atrSeries[atrSeries.length - 1] ?? Number(Math.max(0.01, currentPrice * 0.024).toFixed(2));
 
     let profile = await store.getPositionProfile(pos.id);
-    const vectorType: VectorType = profile?.vectorType ?? pos.vectorType ?? 'LONG';
-    const stopMode: StopMode = profile?.stopMode ?? pos.stopMode ?? 'ATR';
-    const atrMultiplier = profile?.atrMultiplier ?? pos.atrMultiplier ?? 2.0;
-    const fixedTrailPct = profile?.fixedTrailPct ?? pos.fixedTrailPct ?? 8.0;
+    const vectorType: VectorType = preferCookie
+      ? (pos.vectorType ?? profile?.vectorType ?? 'LONG')
+      : (profile?.vectorType ?? pos.vectorType ?? 'LONG');
+    const stopMode: StopMode = preferCookie
+      ? (pos.stopMode ?? profile?.stopMode ?? 'ATR')
+      : (profile?.stopMode ?? pos.stopMode ?? 'ATR');
+    const atrMultiplier = preferCookie
+      ? (pos.atrMultiplier ?? profile?.atrMultiplier ?? 2.0)
+      : (profile?.atrMultiplier ?? pos.atrMultiplier ?? 2.0);
+    const fixedTrailPct = preferCookie
+      ? (pos.fixedTrailPct ?? profile?.fixedTrailPct ?? 8.0)
+      : (profile?.fixedTrailPct ?? pos.fixedTrailPct ?? 8.0);
 
     // Self-heal corrupted/stale risk profiles (e.g. if avgCost was edited from $140 down to $1.41
     // or a previous symbol's pre-filled price polluted extremePriceSinceEntry / activeStopLoss)
@@ -2058,25 +2092,34 @@ export async function enrichPortfolioWithRiskAndMonitor(
     const maxValidPrice = Math.max(pos.avgCost, currentPrice, maxBarHigh);
     const minValidPrice = Math.max(0.01, Math.min(pos.avgCost, currentPrice, minBarLow));
 
+    const effectiveExtremeSource = preferCookie
+      ? (pos.extremePriceSinceEntry ?? profile?.extremePriceSinceEntry)
+      : (profile?.extremePriceSinceEntry ?? pos.extremePriceSinceEntry);
+
+    const effectiveActiveSource = preferCookie
+      ? (pos.activeStopLoss !== undefined ? pos.activeStopLoss : (profile?.activeStopLoss ?? null))
+      : (profile?.activeStopLoss ?? pos.activeStopLoss ?? null);
+
     const profileCorrupted = Boolean(
-      profile &&
-        (profile.symbol !== sym ||
-          (vectorType === 'LONG' &&
-            (profile.extremePriceSinceEntry > maxValidPrice * 1.05 ||
-              (profile.activeStopLoss !== null && profile.activeStopLoss > maxValidPrice * 1.05))) ||
-          (vectorType === 'SHORT' &&
-            (profile.extremePriceSinceEntry < minValidPrice * 0.95 ||
-              (profile.activeStopLoss !== null &&
-                (profile.activeStopLoss > maxValidPrice * 2.5 ||
-                  profile.activeStopLoss < minValidPrice * 0.2)))))
+      (profile && profile.symbol !== sym) ||
+        (vectorType === 'LONG' &&
+          ((typeof effectiveExtremeSource === 'number' &&
+            effectiveExtremeSource > maxValidPrice * 1.05) ||
+            (typeof effectiveActiveSource === 'number' &&
+              effectiveActiveSource > maxValidPrice * 1.05))) ||
+        (vectorType === 'SHORT' &&
+          ((typeof effectiveExtremeSource === 'number' &&
+            effectiveExtremeSource < minValidPrice * 0.95) ||
+            (typeof effectiveActiveSource === 'number' &&
+              (effectiveActiveSource > maxValidPrice * 2.5 ||
+                effectiveActiveSource < minValidPrice * 0.2))))
     );
 
     const safePrevExtreme = profileCorrupted
       ? vectorType === 'LONG'
         ? Math.max(pos.avgCost, currentPrice)
         : Math.min(pos.avgCost, currentPrice)
-      : (profile?.extremePriceSinceEntry ??
-        pos.extremePriceSinceEntry ??
+      : (effectiveExtremeSource ??
         (vectorType === 'LONG'
           ? Math.max(pos.avgCost, currentPrice)
           : Math.min(pos.avgCost, currentPrice)));
@@ -2086,9 +2129,7 @@ export async function enrichPortfolioWithRiskAndMonitor(
         ? Math.max(pos.avgCost, safePrevExtreme, currentPrice)
         : Math.min(pos.avgCost, safePrevExtreme, currentPrice);
 
-    const safeActiveStop = profileCorrupted
-      ? null
-      : (profile?.activeStopLoss ?? pos.activeStopLoss ?? null);
+    const safeActiveStop = profileCorrupted ? null : effectiveActiveSource;
 
     const stopCalc = calculateDynamicStop({
       vectorType,

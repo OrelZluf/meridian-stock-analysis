@@ -278,6 +278,7 @@ export const api = {
       symbol: string;
       activeStopLoss: number;
       lockedProfitPct: number;
+      stopCalc?: StopCalculationResult;
     }>(`/api/positions/${encodeURIComponent(positionId)}/apply-recommended-stop`, {
       method: 'POST',
       body: JSON.stringify({ stopPrice, notificationId }),

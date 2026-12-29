@@ -648,7 +648,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                                     Number.isFinite(recStop) && recStop > 0 ? recStop : undefined,
                                     n.notificationId
                                   )
-                                  .then(() => loadNotifications());
+                                  .then(() => {
+                                    window.dispatchEvent(new Event('meridian:portfolio-updated'));
+                                    return loadNotifications();
+                                  })
+                                  .catch((err) => {
+                                    console.error('[Meridian] Popover stop upgrade failed:', err);
+                                  });
                               }}
                             >
                               <Check size={11} /> {t('confirmStopUpgradeBtn')}

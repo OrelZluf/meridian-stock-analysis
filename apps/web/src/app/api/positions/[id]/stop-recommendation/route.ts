@@ -24,7 +24,9 @@ export async function GET(
       return jsonWithCompliance({ error: 'Position not found.' }, 404);
     }
 
-    const enriched = await enrichPortfolioWithRiskAndMonitor(userId, [pos]);
+    const enriched = await enrichPortfolioWithRiskAndMonitor(userId, [pos], {
+      preferPositionCookieFields: !storage.persistent,
+    });
     const risk = enriched.riskByPositionId[pos.id];
     return jsonWithCompliance({
       positionId: pos.id,

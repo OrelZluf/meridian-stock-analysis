@@ -429,12 +429,24 @@ test.describe('09 · Daily Dual-Vector Radar, Institutional Flow, Trailing Stop-
     await expect(page.locator('#portfolio-risk-panel')).toBeVisible();
     await expect(page.locator('#portfolio-risk-panel')).toContainText(/r=/);
 
-    // Click One-Tap Upgrade Stop on NVDA and verify stop upgrades cleanly
+    // Click One-Tap Upgrade Stop on NVDA and verify stop upgrades cleanly & persists across reload
     const nvdaUpgradeBtn = page.locator('[data-upgrade-stop-symbol="NVDA"]');
     await expect(nvdaUpgradeBtn).toBeVisible();
     await nvdaUpgradeBtn.click();
     await expect(page.locator('#portfolio-save-feedback')).toContainText(/Stop upgraded/i);
     await expect(nvdaUpgradeBtn).toBeHidden();
+
+    // Reload page and confirm upgraded SL persisted (button stays hidden & activeStopLoss > $50)
+    await page.reload();
+    await expect(page.locator('tbody tr', { hasText: 'NVDA' })).toBeVisible();
+    await expect(page.locator('[data-upgrade-stop-symbol="NVDA"]')).toBeHidden();
+    const afterReload = await page.evaluate(async () => {
+      const r = await fetch('/api/portfolio');
+      return r.json();
+    });
+    const nvdaAfter = (afterReload.positions ?? []).find((p: { symbol: string }) => p.symbol === 'NVDA');
+    expect(nvdaAfter?.stopCalc?.activeStopLoss).toBeGreaterThan(50);
+    expect(nvdaAfter?.stopCalc?.shouldUpgradeStop).toBe(false);
 
     // Configure Alert Preferences: Quiet Hours, Min Delta, Muted Ticker, Triggers, Webhook & Email, persist across reload
     await page.click('#btn-toggle-alert-settings');

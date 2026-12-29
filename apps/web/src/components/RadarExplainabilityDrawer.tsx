@@ -14,13 +14,14 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import type {
-  DailyScanResult,
-  MarketBreadthSnapshot,
-  ScannerUserConfig,
-  StopCalculationResult,
-  StopMode,
-  VectorType,
+import {
+  calculateDynamicStop,
+  type DailyScanResult,
+  type MarketBreadthSnapshot,
+  type ScannerUserConfig,
+  type StopCalculationResult,
+  type StopMode,
+  type VectorType,
 } from '@meridian/core';
 import { api } from '@/lib/api';
 import { useLanguage } from './LanguageProvider';
@@ -70,7 +71,20 @@ export function RadarExplainabilityDrawer({
   const [atrMult, setAtrMult] = useState<number>(2.0);
   const [fixedPct, setFixedPct] = useState<number>(8.0);
   const [sharesInput, setSharesInput] = useState<string>('10');
-  const [calcResult, setCalcResult] = useState<StopCalculationResult | null>(null);
+  const [calcResult, setCalcResult] = useState<StopCalculationResult | null>(() =>
+    calculateDynamicStop({
+      vectorType: item.vectorType,
+      entryPrice: item.closePrice,
+      currentPrice: item.closePrice,
+      extremePriceSinceEntry:
+        item.vectorType === 'LONG' ? item.closePrice * 1.12 : item.closePrice * 0.88,
+      atr14: item.atr14 > 0 ? item.atr14 : Math.max(0.05, item.closePrice * 0.024),
+      analystTarget: item.targetPrice > 0 ? item.targetPrice : null,
+      stopMode: 'ATR',
+      atrMultiplier: 2.0,
+      fixedTrailPct: 8.0,
+    })
+  );
   const [calcLoading, setCalcLoading] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
@@ -92,11 +106,26 @@ export function RadarExplainabilityDrawer({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  // Run server risk calculation whenever risk inputs change
+  // Instant local calculation + server sync whenever risk inputs change
   useEffect(() => {
     const entryNum = Number(entryInput);
     const peakNum = Number(peakInput);
     if (!Number.isFinite(entryNum) || entryNum <= 0) return;
+
+    const safeExtreme = Number.isFinite(peakNum) && peakNum > 0 ? peakNum : item.closePrice;
+    setCalcResult(
+      calculateDynamicStop({
+        vectorType: calcVector,
+        entryPrice: entryNum,
+        currentPrice: item.closePrice,
+        extremePriceSinceEntry: safeExtreme,
+        atr14: item.atr14 > 0 ? item.atr14 : Math.max(0.05, item.closePrice * 0.024),
+        analystTarget: item.targetPrice > 0 ? item.targetPrice : null,
+        stopMode,
+        atrMultiplier: atrMult,
+        fixedTrailPct: fixedPct,
+      })
+    );
 
     let cancelled = false;
     setCalcLoading(true);
@@ -107,7 +136,7 @@ export function RadarExplainabilityDrawer({
           vectorType: calcVector,
           entryPrice: entryNum,
           currentPrice: item.closePrice,
-          extremePriceSinceEntry: Number.isFinite(peakNum) && peakNum > 0 ? peakNum : item.closePrice,
+          extremePriceSinceEntry: safeExtreme,
           stopMode,
           atrMultiplier: atrMult,
           fixedTrailPct: fixedPct,
@@ -125,7 +154,7 @@ export function RadarExplainabilityDrawer({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [item.ticker, item.closePrice, calcVector, entryInput, peakInput, stopMode, atrMult, fixedPct]);
+  }, [item.ticker, item.closePrice, item.atr14, item.targetPrice, calcVector, entryInput, peakInput, stopMode, atrMult, fixedPct]);
 
   const sectorInfo = useMemo(
     () => breadth?.sectorBreadth.find((s) => s.sector === item.sector) ?? null,

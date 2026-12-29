@@ -58,17 +58,21 @@ export async function PATCH(
       typeof patch.shares === 'number' && patch.shares > 0 ? patch.shares : prev.shares;
     const nextAvg =
       typeof patch.avgCost === 'number' && patch.avgCost > 0 ? patch.avgCost : prev.avgCost;
+    const costChanged = nextAvg !== prev.avgCost;
     const updated = {
       ...prev,
       shares: nextShares,
       avgCost: nextAvg,
       notes: patch.notes !== undefined ? patch.notes.trim() : prev.notes,
+      ...(costChanged
+        ? { activeStopLoss: null, extremePriceSinceEntry: nextAvg }
+        : {}),
       updatedAt: new Date().toISOString(),
     };
     const nextList = [...base];
     nextList[idx] = updated;
     await repo.updatePosition(id, userId, patch).catch(() => {});
-    if (nextAvg !== prev.avgCost) {
+    if (costChanged) {
       await resetProfileOnCostChange(id, userId, updated.symbol, nextAvg);
     }
     const { enriched, summary } = await enrichPositions(nextList);

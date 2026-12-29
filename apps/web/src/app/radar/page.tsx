@@ -341,8 +341,13 @@ function RadarContent() {
   const handleOneTapUpgradeStop = async (pos: ClientPortfolioPosition) => {
     setUpgradingStopId(pos.id);
     try {
-      await api.applyRecommendedStop(pos.id, pos.stopCalc?.recommendedStopLoss);
+      const res = await api.applyRecommendedStop(pos.id, pos.stopCalc?.recommendedStopLoss);
+      setUrgentPositions((prev) => prev.filter((p) => p.id !== pos.id));
+      setConfigToast(`${pos.symbol}: Stop → ${formatPrice(res.activeStopLoss)}`);
+      setTimeout(() => setConfigToast(null), 3000);
       await loadPortfolioUrgent();
+    } catch (err) {
+      console.error('[Meridian Radar] Stop upgrade failed:', err);
     } finally {
       setUpgradingStopId(null);
     }

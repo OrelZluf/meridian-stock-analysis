@@ -122,11 +122,14 @@ function PortfolioContent() {
   const [mobileSectorOpen, setMobileSectorOpen] = useState(false);
 
   const entitlementSeqRef = useRef(0);
+  const portfolioSeqRef = useRef(0);
 
   const loadPortfolio = useCallback(async () => {
     const reqSeq = entitlementSeqRef.current;
+    const pSeq = ++portfolioSeqRef.current;
     try {
       const res = await api.getPortfolio();
+      if (portfolioSeqRef.current !== pSeq) return;
       setPositions(res.positions);
       setSummary(res.summary);
       if (res.portfolioRisk) setPortfolioRisk(res.portfolioRisk);
@@ -201,6 +204,7 @@ function PortfolioContent() {
       return;
     }
     setSaving(true);
+    portfolioSeqRef.current += 1;
     try {
       const res = await api.addPosition({
         symbol,
@@ -237,6 +241,7 @@ function PortfolioContent() {
       return;
     }
     setSaving(true);
+    portfolioSeqRef.current += 1;
     try {
       await api.updatePosition(id, { shares: numShares, avgCost: numCost });
       await loadPortfolio();
@@ -247,22 +252,61 @@ function PortfolioContent() {
   };
 
   const handleDelete = async (id: string) => {
-    await api.deletePosition(id);
-    await loadPortfolio();
+    portfolioSeqRef.current += 1;
+    setPositions((prev) => prev.filter((p) => p.id !== id));
+    try {
+      await api.deletePosition(id);
+      await loadPortfolio();
+    } catch (err) {
+      console.error('[Meridian] Failed to delete position:', err);
+      await loadPortfolio();
+    }
   };
 
   const handleApplyRecommendedStop = async (pos: ClientPortfolioPosition) => {
     setUpgradingId(pos.id);
+    portfolioSeqRef.current += 1;
     try {
       const res = await api.applyRecommendedStop(pos.id, pos.stopCalc?.recommendedStopLoss);
-      await loadPortfolio();
+      setPositions((prev) =>
+        prev.map((p) => {
+          if (p.id !== pos.id) return p;
+          const nextCalc =
+            res.stopCalc ??
+            (p.stopCalc
+              ? {
+                  ...p.stopCalc,
+                  activeStopLoss: res.activeStopLoss,
+                  recommendedStopLoss: res.activeStopLoss,
+                  lockedProfitPct: res.lockedProfitPct,
+                  shouldUpgradeStop: false,
+                  upgradeDeltaPct: 0,
+                }
+              : undefined);
+          return { ...p, stopCalc: nextCalc };
+        })
+      );
       flashFeedback(
         `${pos.symbol}: Stop upgraded to ${formatPrice(res.activeStopLoss)} (${formatSignedPct(res.lockedProfitPct)})`
+      );
+      await loadPortfolio();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to upgrade Stop-Loss';
+      flashFeedback(
+        locale === 'he' ? `שגיאה בעדכון סטופ-לוס עבור ${pos.symbol}: ${msg}` : `${pos.symbol}: ${msg}`
       );
     } finally {
       setUpgradingId(null);
     }
   };
+
+  useEffect(() => {
+    const onPortfolioUpdated = () => {
+      void loadPortfolio();
+    };
+    window.addEventListener('meridian:portfolio-updated', onPortfolioUpdated);
+    return () => window.removeEventListener('meridian:portfolio-updated', onPortfolioUpdated);
+  }, [loadPortfolio]);
 
   const handleTogglePremiumTier = async () => {
     entitlementSeqRef.current += 1;

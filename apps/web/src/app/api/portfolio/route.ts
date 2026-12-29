@@ -189,6 +189,7 @@ async function buildFullPortfolioPayload(
 }> {
   const riskBundle = await enrichPortfolioWithRiskAndMonitor(userId, positions, {
     runMonitorSweep: false,
+    preferPositionCookieFields: !storage.persistent,
   });
   const { enriched, summary } = await enrichPositions(positions, riskBundle.riskByPositionId);
   return {
@@ -286,8 +287,102 @@ export async function POST(req: Request) {
     notes: body.notes ?? '',
   });
 
-  // Persist initial Long/Short vector & trailing stop profile for this position
   const store = getScannerStore();
+  const resolvedStopMode: StopMode | undefined =
+    body.stopMode === 'FIXED_PCT' || body.stopMode === 'PROFIT_TIERS' || body.stopMode === 'ATR'
+      ? body.stopMode
+      : undefined;
+  const resolvedAtrMult =
+    typeof body.atrMultiplier === 'number' && body.atrMultiplier >= 0.5
+      ? body.atrMultiplier
+      : undefined;
+  const resolvedFixedPct =
+    typeof body.fixedTrailPct === 'number' && body.fixedTrailPct >= 1
+      ? body.fixedTrailPct
+      : undefined;
+  const resolvedActiveStop =
+    typeof body.activeStopLoss === 'number' && body.activeStopLoss > 0
+      ? Number(body.activeStopLoss.toFixed(2))
+      : undefined;
+
+  if (!storage.persistent) {
+    const base = readPositionsFromCookie(req, userId) ?? [];
+    const idx = base.findIndex((p) => p.symbol === symbol);
+    const now = new Date().toISOString();
+    let next: PortfolioPosition[];
+    let targetPos: PortfolioPosition;
+    if (idx !== -1) {
+      const prev = base[idx];
+      const totalShares = Number((prev.shares + shares).toFixed(4));
+      const weightedAvg = Number(
+        ((prev.shares * prev.avgCost + shares * avgCost) / totalShares).toFixed(4)
+      );
+      const vectorType: VectorType =
+        body.vectorType === 'SHORT'
+          ? 'SHORT'
+          : body.vectorType === 'LONG'
+            ? 'LONG'
+            : (prev.vectorType ?? 'LONG');
+      targetPos = {
+        ...prev,
+        shares: totalShares,
+        avgCost: weightedAvg,
+        notes: body.notes?.trim() || prev.notes,
+        vectorType,
+        stopMode: resolvedStopMode ?? prev.stopMode ?? 'ATR',
+        atrMultiplier: resolvedAtrMult ?? prev.atrMultiplier ?? 2.0,
+        fixedTrailPct: resolvedFixedPct ?? prev.fixedTrailPct ?? 8.0,
+        activeStopLoss: resolvedActiveStop ?? prev.activeStopLoss ?? null,
+        extremePriceSinceEntry: prev.extremePriceSinceEntry ?? weightedAvg,
+        updatedAt: now,
+      };
+      next = [...base];
+      next[idx] = targetPos;
+    } else {
+      const vectorType: VectorType = body.vectorType === 'SHORT' ? 'SHORT' : 'LONG';
+      targetPos = {
+        id: saved.id || `pos-${crypto.randomUUID().slice(0, 8)}`,
+        userId,
+        symbol,
+        shares,
+        avgCost,
+        notes: (body.notes ?? '').trim(),
+        vectorType,
+        stopMode: resolvedStopMode ?? 'ATR',
+        atrMultiplier: resolvedAtrMult ?? 2.0,
+        fixedTrailPct: resolvedFixedPct ?? 8.0,
+        activeStopLoss: resolvedActiveStop ?? null,
+        extremePriceSinceEntry: avgCost,
+        createdAt: now,
+        updatedAt: now,
+      };
+      next = [targetPos, ...base];
+    }
+
+    await store.upsertPositionProfile({
+      positionId: targetPos.id,
+      userId,
+      symbol,
+      vectorType: targetPos.vectorType ?? 'LONG',
+      extremePriceSinceEntry: targetPos.extremePriceSinceEntry ?? targetPos.avgCost,
+      activeStopLoss: targetPos.activeStopLoss ?? null,
+      recommendedStopLoss: null,
+      stopMode: targetPos.stopMode ?? 'ATR',
+      atrMultiplier: targetPos.atrMultiplier ?? 2.0,
+      fixedTrailPct: targetPos.fixedTrailPct ?? 8.0,
+      lockedProfitPct: 0,
+      updatedAt: now,
+    });
+
+    const payload = await buildFullPortfolioPayload(userId, next, Boolean(session), storage);
+    return jsonWithCompliance(
+      { position: targetPos, ...payload },
+      201,
+      { 'Set-Cookie': buildPositionsCookieHeader(next) }
+    );
+  }
+
+  // Persistent DB mode: persist initial Long/Short vector & trailing stop profile for this position
   const existingProfile = await store.getPositionProfile(saved.id);
   const vectorType: VectorType =
     body.vectorType === 'SHORT'
@@ -301,70 +396,14 @@ export async function POST(req: Request) {
     symbol,
     vectorType,
     extremePriceSinceEntry: existingProfile?.extremePriceSinceEntry ?? avgCost,
-    activeStopLoss:
-      typeof body.activeStopLoss === 'number' && body.activeStopLoss > 0
-        ? Number(body.activeStopLoss.toFixed(2))
-        : (existingProfile?.activeStopLoss ?? null),
+    activeStopLoss: resolvedActiveStop ?? existingProfile?.activeStopLoss ?? null,
     recommendedStopLoss: existingProfile?.recommendedStopLoss ?? null,
-    stopMode:
-      body.stopMode === 'FIXED_PCT' || body.stopMode === 'PROFIT_TIERS' || body.stopMode === 'ATR'
-        ? body.stopMode
-        : (existingProfile?.stopMode ?? 'ATR'),
-    atrMultiplier:
-      typeof body.atrMultiplier === 'number' && body.atrMultiplier >= 0.5
-        ? body.atrMultiplier
-        : (existingProfile?.atrMultiplier ?? 2.0),
-    fixedTrailPct:
-      typeof body.fixedTrailPct === 'number' && body.fixedTrailPct >= 1
-        ? body.fixedTrailPct
-        : (existingProfile?.fixedTrailPct ?? 8.0),
+    stopMode: resolvedStopMode ?? existingProfile?.stopMode ?? 'ATR',
+    atrMultiplier: resolvedAtrMult ?? existingProfile?.atrMultiplier ?? 2.0,
+    fixedTrailPct: resolvedFixedPct ?? existingProfile?.fixedTrailPct ?? 8.0,
     lockedProfitPct: existingProfile?.lockedProfitPct ?? 0,
     updatedAt: new Date().toISOString(),
   });
-
-  if (!storage.persistent) {
-    const base = readPositionsFromCookie(req, userId) ?? [];
-    const idx = base.findIndex((p) => p.symbol === symbol);
-    const now = new Date().toISOString();
-    let next: PortfolioPosition[];
-    if (idx !== -1) {
-      const prev = base[idx];
-      const totalShares = Number((prev.shares + shares).toFixed(4));
-      const weightedAvg = Number(
-        ((prev.shares * prev.avgCost + shares * avgCost) / totalShares).toFixed(4)
-      );
-      next = [...base];
-      next[idx] = {
-        ...prev,
-        shares: totalShares,
-        avgCost: weightedAvg,
-        notes: body.notes?.trim() || prev.notes,
-        vectorType,
-        updatedAt: now,
-      };
-    } else {
-      next = [
-        {
-          id: saved.id || `pos-${crypto.randomUUID().slice(0, 8)}`,
-          userId,
-          symbol,
-          shares,
-          avgCost,
-          notes: (body.notes ?? '').trim(),
-          vectorType,
-          createdAt: now,
-          updatedAt: now,
-        },
-        ...base,
-      ];
-    }
-    const payload = await buildFullPortfolioPayload(userId, next, Boolean(session), storage);
-    return jsonWithCompliance(
-      { position: saved, ...payload },
-      201,
-      { 'Set-Cookie': buildPositionsCookieHeader(next) }
-    );
-  }
 
   const all = await repo.listPositions(userId);
   const payload = await buildFullPortfolioPayload(userId, all, Boolean(session), storage);

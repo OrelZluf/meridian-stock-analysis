@@ -405,6 +405,13 @@ async function fetchCandlesForTimeframe(
  * Fetches full live Wall Street analyst consensus, upgrades/downgrades, fundamentals,
  * earnings catalyst history, and multi-timeframe OHLCV candles for a symbol.
  */
+function raceWithTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    promise.catch(() => fallback),
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+  ]);
+}
+
 export async function fetchLiveEquityAnalytics(
   symbol: string,
   seedFallback?: SeedEquityRecord
@@ -413,27 +420,35 @@ export async function fetchLiveEquityAnalytics(
 
   try {
     const [summary, bars1D, bars1h, bars15m] = await Promise.all([
-      yf.quoteSummary(
-        sym,
-        {
-          modules: [
-            'price',
-            'financialData',
-            'recommendationTrend',
-            'upgradeDowngradeHistory',
-            'defaultKeyStatistics',
-            'summaryDetail',
-            'earningsHistory',
-            'calendarEvents',
-            'assetProfile',
-          ],
-        },
-        { validateResult: false }
+      raceWithTimeout(
+        yf.quoteSummary(
+          sym,
+          {
+            modules: [
+              'price',
+              'financialData',
+              'recommendationTrend',
+              'upgradeDowngradeHistory',
+              'defaultKeyStatistics',
+              'summaryDetail',
+              'earningsHistory',
+              'calendarEvents',
+              'assetProfile',
+            ],
+          },
+          { validateResult: false }
+        ),
+        8000,
+        null
       ),
-      fetchCandlesForTimeframe(sym, '1D'),
-      fetchCandlesForTimeframe(sym, '1h'),
-      fetchCandlesForTimeframe(sym, '15m'),
+      raceWithTimeout(fetchCandlesForTimeframe(sym, '1D'), 8000, []),
+      raceWithTimeout(fetchCandlesForTimeframe(sym, '1h'), 8000, []),
+      raceWithTimeout(fetchCandlesForTimeframe(sym, '15m'), 8000, []),
     ]);
+
+    if (!summary && bars1D.length === 0) {
+      return null;
+    }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const summaryObj = summary as any;
