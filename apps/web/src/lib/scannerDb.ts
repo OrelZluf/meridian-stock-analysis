@@ -247,7 +247,11 @@ class ScannerStore {
   constructor() {
     const pgUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
     if (pgUrl) {
-      const isLocal = pgUrl.includes('localhost') || pgUrl.includes('127.0.0.1');
+      const isLocal =
+        pgUrl.includes('localhost') ||
+        pgUrl.includes('127.0.0.1') ||
+        pgUrl.includes('/cloudsql/') ||
+        pgUrl.includes('sslmode=disable');
       this.pgPool = new Pool({
         connectionString: pgUrl,
         max: 5,

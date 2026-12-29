@@ -486,5 +486,60 @@ test.describe('09 · Daily Dual-Vector Radar, Institutional Flow, Trailing Stop-
     await page.click('#btn-toggle-premium-tier');
     await page.click('#topbar-logout-btn');
   });
+
+  test('53. Local Storage -> DB Auto-Sync: imports backed-up local holdings into empty DB and respects intentional deletes', async ({
+    page,
+  }) => {
+    await page.goto('/login');
+    await page.fill('#demo-email', 'local.sync.test@gmail.com');
+    await page.fill('#demo-name', 'Local Sync User');
+    await page.click('#btn-demo-signin');
+    await page.waitForURL(/\/portfolio/);
+
+    // Ensure DB is empty for this user first
+    await page.evaluate(async () => {
+      const r = await fetch('/api/portfolio');
+      const j = await r.json();
+      for (const p of j.positions ?? []) {
+        await fetch(`/api/portfolio/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+      }
+      // Seed localStorage backup (simulating prior mobile/browser holdings before connecting Cloud DB)
+      const me = await (await fetch('/api/auth/me')).json();
+      const uid = me.user?.id || 'guest';
+      window.localStorage.setItem(
+        `meridian_portfolio_backup_v1:${uid}`,
+        JSON.stringify([
+          {
+            symbol: 'MSFT',
+            shares: 7,
+            avgCost: 310,
+            notes: 'Restored from localStorage',
+            vectorType: 'LONG',
+            stopMode: 'ATR',
+          },
+        ])
+      );
+    });
+
+    // Reload -> empty DB must automatically import MSFT from localStorage into DB!
+    await page.reload();
+    const msftRow = page.locator('tbody tr', { hasText: 'MSFT' });
+    await expect(msftRow).toBeVisible();
+    await expect(msftRow).toContainText('7');
+    await expect(msftRow).toContainText('$310.00');
+
+    // Verify MSFT actually persisted in server DB (not just client state)
+    const dbAfterSync = await page.evaluate(async () => (await fetch('/api/portfolio')).json());
+    expect((dbAfterSync.positions ?? []).some((p: { symbol: string }) => p.symbol === 'MSFT')).toBe(true);
+
+    // Intentionally delete MSFT -> reload -> must stay empty (never resurrected from localStorage!)
+    await page.getByRole('button', { name: 'Delete MSFT' }).click();
+    await expect(page.locator('tbody').getByText(/No holdings added yet/i)).toBeVisible();
+    await page.reload();
+    await expect(page.locator('tbody').getByText(/No holdings added yet/i)).toBeVisible();
+
+    await page.click('#topbar-logout-btn');
+  });
 });
+
 

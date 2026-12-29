@@ -112,7 +112,10 @@ class PostgresUserPortfolioRepository implements UserPortfolioRepository {
 
   constructor(connectionString: string) {
     const isLocal =
-      connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
+      connectionString.includes('localhost') ||
+      connectionString.includes('127.0.0.1') ||
+      connectionString.includes('/cloudsql/') ||
+      connectionString.includes('sslmode=disable');
     this.pool = new Pool({
       connectionString,
       max: 5,

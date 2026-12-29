@@ -142,13 +142,55 @@ export function LiveFeedProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const hasSyncedPersistentWlRef = useRef(false);
+
   const reconcileWatchlists = useCallback(
     (serverLists: Watchlist[], storage?: WatchlistStorageInfo, isExplicitMutation = false) => {
       if (storage) setWatchlistStorage(storage);
 
-      // When running on persistent DB (PostgreSQL / local SQLite), server DB is authoritative
+      // When running on persistent DB (PostgreSQL / local SQLite):
+      // if DB only has default seed watchlists (no custom lists yet), auto-migrate custom lists from localStorage!
       if (storage?.persistent) {
+        if (isExplicitMutation) {
+          setWatchlists(serverLists);
+          writeLocalWatchlistsBackup(serverLists);
+          return;
+        }
+        const defaultIds = new Set(['wl-ai-core', 'wl-deep-value', 'wl-stretch-watch']);
+        const hasCustomInDb = serverLists.some((w) => !defaultIds.has(w.id));
+        if (!hasCustomInDb && !hasSyncedPersistentWlRef.current) {
+          hasSyncedPersistentWlRef.current = true;
+          const localBackup = readLocalWatchlistsBackup();
+          if (localBackup && localBackup.length > 0) {
+            const serverNames = new Set(serverLists.map((w) => w.name.trim().toLowerCase()));
+            const customLocal = localBackup.filter(
+              (w) => !defaultIds.has(w.id) && !serverNames.has(w.name.trim().toLowerCase())
+            );
+            if (customLocal.length > 0) {
+              setWatchlists([...serverLists, ...customLocal]);
+              void (async () => {
+                let latest = serverLists;
+                for (const cw of customLocal) {
+                  try {
+                    const created = await api.createWatchlist({
+                      name: cw.name,
+                      category: cw.category,
+                      symbols: cw.symbols,
+                    });
+                    if (created.watchlists) latest = created.watchlists;
+                  } catch {
+                    // ignore duplicate/error
+                  }
+                }
+                setWatchlists(latest);
+                writeLocalWatchlistsBackup(latest);
+              })();
+              return;
+            }
+          }
+        }
         setWatchlists(serverLists);
+        writeLocalWatchlistsBackup(serverLists);
         return;
       }
 

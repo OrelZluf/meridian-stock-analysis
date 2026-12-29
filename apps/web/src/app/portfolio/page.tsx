@@ -123,6 +123,72 @@ function PortfolioContent() {
 
   const entitlementSeqRef = useRef(0);
   const portfolioSeqRef = useRef(0);
+  const syncedLocalKeysRef = useRef<Record<string, boolean>>({});
+
+  type LocalPortfolioBackupItem = {
+    symbol: string;
+    shares: number;
+    avgCost: number;
+    notes?: string;
+    vectorType?: VectorType;
+    stopMode?: StopMode;
+    activeStopLoss?: number;
+  };
+
+  const getBackupKey = (uid: string) => `meridian_portfolio_backup_v1:${uid || 'guest'}`;
+
+  const readLocalPortfolioBackup = (uid: string): LocalPortfolioBackupItem[] => {
+    try {
+      const raw = window.localStorage.getItem(getBackupKey(uid));
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        .map((x) => ({
+          symbol: String(x.symbol || '').trim().toUpperCase(),
+          shares: Number(x.shares || 0),
+          avgCost: Number(x.avgCost || 0),
+          notes: typeof x.notes === 'string' ? x.notes : '',
+          vectorType: (x.vectorType === 'SHORT' ? 'SHORT' : 'LONG') as VectorType,
+          stopMode: (
+            x.stopMode === 'FIXED_PCT' || x.stopMode === 'PROFIT_TIERS' ? x.stopMode : 'ATR'
+          ) as StopMode,
+          activeStopLoss:
+            typeof x.activeStopLoss === 'number' && Number.isFinite(x.activeStopLoss) && x.activeStopLoss > 0
+              ? x.activeStopLoss
+              : undefined,
+        }))
+        .filter((p) => /^[A-Z0-9.-]{1,10}$/.test(p.symbol) && p.shares > 0 && p.avgCost > 0);
+    } catch {
+      return [];
+    }
+  };
+
+  const writeLocalPortfolioBackup = (uid: string, list: ClientPortfolioPosition[]) => {
+    try {
+      const compact: LocalPortfolioBackupItem[] = list.map((p) => ({
+        symbol: p.symbol,
+        shares: p.shares,
+        avgCost: p.avgCost,
+        notes: p.notes || '',
+        vectorType: p.vectorType || 'LONG',
+        stopMode: p.stopMode || 'ATR',
+        activeStopLoss:
+          typeof p.stopCalc?.activeStopLoss === 'number' && p.stopCalc.activeStopLoss > 0
+            ? p.stopCalc.activeStopLoss
+            : undefined,
+      }));
+      window.localStorage.setItem(getBackupKey(uid), JSON.stringify(compact));
+      if (uid !== 'guest' && compact.length === 0) {
+        window.localStorage.removeItem(getBackupKey('guest'));
+      }
+    } catch {
+      // Ignore storage access restrictions
+    }
+  };
+
+  const activeUserKey = user?.id ?? 'guest';
 
   const loadPortfolio = useCallback(async () => {
     const reqSeq = entitlementSeqRef.current;
@@ -130,6 +196,71 @@ function PortfolioContent() {
     try {
       const res = await api.getPortfolio();
       if (portfolioSeqRef.current !== pSeq) return;
+
+      // Auto-sync Local Storage -> DB if the DB is currently empty for this user
+      if (res.positions.length === 0 && !syncedLocalKeysRef.current[activeUserKey]) {
+        syncedLocalKeysRef.current[activeUserKey] = true;
+        let localItems = readLocalPortfolioBackup(activeUserKey);
+        let cameFromGuest = false;
+        if (localItems.length === 0 && activeUserKey !== 'guest') {
+          localItems = readLocalPortfolioBackup('guest');
+          cameFromGuest = localItems.length > 0;
+        }
+        if (localItems.length > 0) {
+          let latestRes = res;
+          let importedCount = 0;
+          for (const item of localItems) {
+            try {
+              const savedRes = await api.addPosition({
+                symbol: item.symbol,
+                shares: item.shares,
+                avgCost: item.avgCost,
+                notes: item.notes,
+                vectorType: item.vectorType,
+                stopMode: item.stopMode,
+                activeStopLoss: item.activeStopLoss,
+              });
+              latestRes = {
+                ...latestRes,
+                positions: savedRes.positions,
+                summary: savedRes.summary,
+                portfolioRisk: savedRes.portfolioRisk ?? latestRes.portfolioRisk,
+                entitlement: savedRes.entitlement ?? latestRes.entitlement,
+                storage: savedRes.storage ?? latestRes.storage,
+              };
+              importedCount += 1;
+            } catch {
+              // Skip invalid local entry and continue syncing remaining items
+            }
+          }
+          if (importedCount > 0) {
+            if (cameFromGuest) {
+              try {
+                window.localStorage.removeItem(getBackupKey('guest'));
+              } catch {
+                // ignore
+              }
+            }
+            if (portfolioSeqRef.current !== pSeq) return;
+            setPositions(latestRes.positions);
+            setSummary(latestRes.summary);
+            if (latestRes.portfolioRisk) setPortfolioRisk(latestRes.portfolioRisk);
+            if (latestRes.entitlement && entitlementSeqRef.current === reqSeq) {
+              setEntitlement(latestRes.entitlement);
+            }
+            if (latestRes.storage) setStorage(latestRes.storage);
+            writeLocalPortfolioBackup(activeUserKey, latestRes.positions);
+            setFeedback(
+              locale === 'he'
+                ? `סונכרנו ${importedCount} אחזקות מהאחסון המקומי למסד הנתונים`
+                : `Synced ${importedCount} holdings from Local Storage to DB`
+            );
+            setTimeout(() => setFeedback(null), 4000);
+            return;
+          }
+        }
+      }
+
       setPositions(res.positions);
       setSummary(res.summary);
       if (res.portfolioRisk) setPortfolioRisk(res.portfolioRisk);
@@ -137,12 +268,15 @@ function PortfolioContent() {
         setEntitlement(res.entitlement);
       }
       if (res.storage) setStorage(res.storage);
+      if (res.positions.length > 0) {
+        writeLocalPortfolioBackup(activeUserKey, res.positions);
+      }
     } catch (err) {
       console.error('[Meridian] Failed to load portfolio:', err);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeUserKey, locale]);
 
   useEffect(() => {
     void loadPortfolio();
@@ -219,6 +353,7 @@ function PortfolioContent() {
       if (res.portfolioRisk) setPortfolioRisk(res.portfolioRisk);
       if (res.entitlement) setEntitlement(res.entitlement);
       if (res.storage) setStorage(res.storage);
+      writeLocalPortfolioBackup(activeUserKey, res.positions);
       setCustomTicker('');
       setCostTouched(false);
       setNotes('');
@@ -261,9 +396,14 @@ function PortfolioContent() {
 
   const handleDelete = async (id: string) => {
     portfolioSeqRef.current += 1;
-    setPositions((prev) => prev.filter((p) => p.id !== id));
+    setPositions((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      writeLocalPortfolioBackup(activeUserKey, next);
+      return next;
+    });
     try {
-      await api.deletePosition(id);
+      const res = await api.deletePosition(id);
+      writeLocalPortfolioBackup(activeUserKey, res.positions ?? []);
       await loadPortfolio();
     } catch (err) {
       console.error('[Meridian] Failed to delete position:', err);
@@ -276,8 +416,8 @@ function PortfolioContent() {
     portfolioSeqRef.current += 1;
     try {
       const res = await api.applyRecommendedStop(pos.id, pos.stopCalc?.recommendedStopLoss);
-      setPositions((prev) =>
-        prev.map((p) => {
+      setPositions((prev) => {
+        const next = prev.map((p) => {
           if (p.id !== pos.id) return p;
           const nextCalc =
             res.stopCalc ??
@@ -292,8 +432,10 @@ function PortfolioContent() {
                 }
               : undefined);
           return { ...p, stopCalc: nextCalc };
-        })
-      );
+        });
+        writeLocalPortfolioBackup(activeUserKey, next);
+        return next;
+      });
       flashFeedback(
         `${pos.symbol}: Stop upgraded to ${formatPrice(res.activeStopLoss)} (${formatSignedPct(res.lockedProfitPct)})`
       );

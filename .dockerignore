@@ -1,0 +1,12 @@
+node_modules
+.git
+.github
+apps/web/.next
+apps/web/test-results
+apps/web/playwright-report
+packages/core/dist
+services
+data
+*.log
+.env
+.env.local
