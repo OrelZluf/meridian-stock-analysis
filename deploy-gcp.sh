@@ -12,6 +12,19 @@ set -euo pipefail
 #   ./deploy-gcp.sh
 
 PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"
+if [[ -z "$PROJECT_ID" || "$PROJECT_ID" == "(unset)" ]]; then
+  echo "==> No default GCP project selected. Checking your available GCP projects..."
+  gcloud projects list --format="table(projectId,name)"
+  DEFAULT_PROJ="$(gcloud projects list --format='value(projectId)' --limit=1 2>/dev/null || true)"
+  if [[ -n "$DEFAULT_PROJ" ]]; then
+    read -r -p "Enter GCP Project ID [press Enter for ${DEFAULT_PROJ}]: " INPUT_PROJ
+    PROJECT_ID="${INPUT_PROJ:-$DEFAULT_PROJ}"
+  else
+    read -r -p "No existing project found. Enter a new Project ID to create (e.g. meridian-stock-app): " PROJECT_ID
+    gcloud projects create "$PROJECT_ID" --name="Meridian Stock Analysis"
+  fi
+fi
+
 REGION="${REGION:-me-west1}"          # Tel Aviv (change to europe-west1 or us-central1 if preferred)
 SERVICE_NAME="${SERVICE_NAME:-meridian-stock-analysis}"
 DB_INSTANCE="${DB_INSTANCE:-meridian-pg}"
@@ -21,7 +34,7 @@ AUTH_SECRET="${AUTH_SECRET:-$(openssl rand -hex 24)}"
 CRON_SECRET="${CRON_SECRET:-$(openssl rand -hex 20)}"
 
 if [[ -z "$PROJECT_ID" ]]; then
-  echo "ERROR: Set PROJECT_ID first (e.g. export PROJECT_ID=my-gcp-project)"
+  echo "ERROR: A GCP Project ID is required."
   exit 1
 fi
 
